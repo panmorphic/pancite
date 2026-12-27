@@ -195,6 +195,7 @@ class BibliographyResult(Model):
         "such as a web page. unavailable: a source failed, which says nothing about the reference. "
         "No status says that a work supports the sentence that cites it."
     )
+    _slim: bool = PrivateAttr(default=False)
 
 
 class ProviderInfo(Model):

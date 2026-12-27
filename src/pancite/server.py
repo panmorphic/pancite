@@ -180,7 +180,7 @@ def _reported(fn: Callable[..., Any], is_async: bool) -> Callable[..., Any]:
         # search page. Send the same JSON without indentation; structured content is unchanged.
         if not isinstance(result, BaseModel):
             return result
-        slim = isinstance(result, SearchResult) and result._slim
+        slim = isinstance(result, SearchResult | BibliographyResult) and result._slim
         data = result.model_dump(mode="json", by_alias=True, exclude_defaults=slim)
         return CallToolResult(
             content=[
@@ -392,6 +392,7 @@ def create_server(
         result = await _service(ctx).checker.bibliography(
             read_references(format, cast(str, bibliography)), _ids(providers), progress
         )
+        result._slim = not include_records
         if not include_records:
             for item in result.items:
                 item.paper = None

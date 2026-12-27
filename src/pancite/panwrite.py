@@ -23,11 +23,13 @@ from . import __version__
 from .citations import bibtex, warnings
 from .models import BibliographyResult, ImpactResult, Model, ProvidersResult, SearchResult, Text
 from .providers import ProviderId as Provider
+from .references import read_references
 
 SCHEMA: Literal["pancite.panwrite/v1"] = "pancite.panwrite/v1"
 MAX_INPUT = 16384
 # A bibliography is the one large request: 300 entries with abstracts fit.
 MAX_CHECK_INPUT = 1_048_576
+OPERATIONS = ("search", "providers", "impact", "check")
 MAX_OUTPUT = 2 * 1024 * 1024
 # Forward runtime essentials and declared provider settings only. Do not inherit
 # unrelated host tokens, Python injection options, proxies, or default providers.
@@ -99,6 +101,35 @@ class Request(Model):
     @property
     def timeout(self) -> int:
         return self.timeout_seconds or {"impact": 90, "check": 180}.get(self.operation, 20)
+
+
+class Refused(Exception):
+    """A request the caller can correct; its message never repeats the request."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def parse(raw: bytes) -> Request:
+    payload = json.loads(raw)
+    operation = payload.get("operation", "search")
+    if operation not in OPERATIONS:
+        raise Refused(
+            "unsupported_operation",
+            f"PanCite {__version__} supports {', '.join(OPERATIONS)}. Update PanCite for others.",
+        )
+    if len(raw) > (MAX_CHECK_INPUT if operation == "check" else MAX_INPUT):
+        raise Refused("request_too_large", "The request is over the size limit of its operation.")
+    request = Request.model_validate(payload)
+    if operation == "search" and "query" not in payload:
+        raise ValueError("query is required")
+    if request.bibliography:
+        try:
+            read_references("text", request.bibliography)
+        except ValueError as exc:
+            raise Refused("unusable_bibliography", str(exc)) from None
+    return request
 
 
 def server_parameters(seconds: int = 100) -> StdioServerParameters:
@@ -188,7 +219,22 @@ async def execute(request: Request, server: Any = None) -> dict[str, Any]:
         metadata.update(operation="check", counts=checked.counts, policy=checked.policy)
         return {
             "schema_version": SCHEMA,
-            "results": [item.model_dump(exclude={"paper"}) for item in checked.items],
+            "results": [
+                {
+                    **item.model_dump(exclude={"paper", "candidates"}),
+                    "candidates": [
+                        {
+                            "id": paper.id,
+                            "title": paper.title,
+                            "author": paper.authors[0].name if paper.authors else None,
+                            "year": paper.year,
+                            "venue": paper.venue,
+                        }
+                        for paper in item.candidates
+                    ],
+                }
+                for item in checked.items
+            ],
             "metadata": metadata,
         }
     if request.operation == "impact":
@@ -311,17 +357,15 @@ def run() -> None:
         else:
             raw = sys.stdin.buffer.read(MAX_CHECK_INPUT + 1)
             if len(raw) > MAX_CHECK_INPUT:
-                raise ValueError("request too large")
-            payload = json.loads(raw)
-            if len(raw) > MAX_INPUT and payload.get("operation") != "check":
-                raise ValueError("request too large")
-            request = Request.model_validate(payload)
-            if request.operation == "search" and "query" not in payload:
-                raise ValueError("query is required")
+                raise Refused("request_too_large", "The request is over 1 MiB.")
+            request = parse(raw)
         output = json.dumps(asyncio.run(_supervised(request)), ensure_ascii=False).encode("utf-8")
         if len(output) > MAX_OUTPUT:
             raise ValueError("response too large")
         sys.stdout.buffer.write(output + b"\n")
+    except Refused as exc:
+        print(json.dumps({"error": str(exc), "code": exc.code}), file=sys.stderr)
+        raise SystemExit(1) from None
     except (ValidationError, ValueError, UnicodeError):
         print(
             json.dumps(

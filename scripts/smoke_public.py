@@ -12,7 +12,7 @@ from pancite.service import ResearchService
 async def main() -> None:
     service = ResearchService(Settings(timeout=10, operation_timeout=15, retries=0))
     try:
-        for name in ("crossref", "datacite", "europe_pmc", "arxiv", "semantic_scholar"):
+        for name in ("crossref", "datacite", "europe_pmc", "arxiv", "dblp", "semantic_scholar"):
             provider = service.providers[name]
             outcome = await service.attempt(
                 provider, partial(provider.search, "deep learning", 2, 0)

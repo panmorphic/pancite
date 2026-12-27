@@ -379,7 +379,7 @@ async def test_file_arguments_are_listed_publicly_and_checked_before_use(records
     whole = tools["check-bibliography"].input_schema["properties"]["file"]["x-mcp-file"]
     assert whole["maxSize"] == 1_048_576
     item = checked.structured_content["items"][0]
-    assert (item["key"], item["status"], item["paper"]) == ("k", "verified", None)
+    assert (item["key"], item["status"]) == ("k", "verified") and "paper" not in item
     assert {".bib", ".ris", ".json", "text/plain"} <= accept["verify-citation"]
     assert {".bib", "text/plain"} <= accept["enhance-citation"]
     assert ".ris" not in accept["enhance-citation"]

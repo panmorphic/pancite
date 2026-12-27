@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from pancite.config import Settings
 from pancite.http import HTTP
-from pancite.panwrite import Request, execute, server_parameters
+from pancite.panwrite import Refused, Request, execute, parse, server_parameters
 from pancite.server import create_server
 from pancite.service import ResearchService
 
@@ -268,3 +268,44 @@ def test_bridge_impact_bounds_entries_and_providers():
     ):
         with pytest.raises(ValidationError):
             Request.model_validate(invalid)
+
+
+async def test_bridge_check_returns_one_verdict_per_entry_in_file_order(records):
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={"message": records["crossref"]})
+        )
+    ) as client:
+        service = ResearchService(Settings(), HTTP(Settings(), client))
+        text = (
+            "@article{b, title={Reliable Research & Data}, year={2020}, doi={10.1234/example}}\n"
+            "@article{a, title={Reliable Research & Data}, year={2024}, doi={10.1234/example}}"
+        )
+        request = Request(operation="check", bibliography=text)
+        result = await execute(request, create_server(service=service))
+    assert [(r["key"], r["status"]) for r in result["results"]] == [
+        ("b", "mismatch"),
+        ("a", "verified"),
+    ]
+    assert result["results"][0]["differences"] == [
+        {"field": "year", "claimed": "2020", "source": "2024"}
+    ]
+    assert result["results"][1]["duplicate_of"] == "b"
+    assert result["metadata"]["counts"] == {"mismatch": 1, "verified": 1}
+
+
+@pytest.mark.parametrize(
+    ("payload", "code"),
+    [
+        ({"operation": "retract"}, "unsupported_operation"),
+        (
+            {"operation": "check", "bibliography": "@a{k, title={x}}\n" * 301},
+            "unusable_bibliography",
+        ),
+        ({"operation": "search", "query": "q", "pad": "x" * 20000}, "request_too_large"),
+    ],
+)
+def test_bridge_names_what_the_caller_can_correct(payload, code):
+    with pytest.raises(Refused) as refused:
+        parse(json.dumps(payload).encode())
+    assert refused.value.code == code
