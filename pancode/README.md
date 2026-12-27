@@ -3,7 +3,7 @@
 This Agent Plugin runs the PanCite MCP server. It holds only the Agent Plugins 1.0.0 manifests,
 `plugin.json` and `mcp.json`, which PanCode reads. The plugin carries content only and runs no
 code inside its host. PanCite is licensed under
-Apache-2.0.
+the Panmorphic License 1.0.
 
 ## Install
 

@@ -314,7 +314,11 @@ To cite PanCite in your work, use GitHub's **Cite this repository** button on [t
 
 ## License
 
-[Apache-2.0](https://github.com/panmorphic/pancite/blob/v0.5.1/LICENSE). Copyright 2026 Anthony Kougkas; see [NOTICE](https://github.com/panmorphic/pancite/blob/v0.5.1/NOTICE). Provider content, API access and redistribution remain subject to each source's terms.
+PanCite is source-available under the [Panmorphic License 1.0](https://github.com/panmorphic/pancite/blob/master/LICENSE), the Apache License 2.0 with additional conditions.
+It is free for individuals, for organizations with fewer than 100 people and less than 1,000,000 US dollars in yearly revenue,
+and for noncommercial research and teaching. Other use needs a separate license, and nobody may sell it.
+
+Copyright 2026 Anthony Kougkas; see [NOTICE](https://github.com/panmorphic/pancite/blob/master/NOTICE). Provider content, API access and redistribution remain subject to each source's terms.
 
 Part of Panmorphic. Questions: contact@pancode.dev
 
