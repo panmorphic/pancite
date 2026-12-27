@@ -2,12 +2,10 @@
 
 import json
 import re
-from typing import Any
 
 from ..http import ProviderError
 from ..identifiers import Identifier
 from ..models import Author, Paper
-from ..references import fold
 from .base import Page, Provider, clean, integer
 
 PREFIXES = (
@@ -32,8 +30,6 @@ TYPES = {
     "Phdthesis": "dissertation",
 }
 RECORD = "https://dblp.org/rec/"
-# Titles in one query. The service asks for ten seconds between queries.
-BATCH = 40
 
 
 def words(text: str) -> list[str]:
@@ -46,11 +42,8 @@ class DBLP(Provider):
     description = "Computer science bibliography: conference papers without a DOI (NeurIPS, ICLR, USENIX), journals and preprints. Plain queries require every word of the title, newest first. Paced at one request per ten seconds."
     documentation = "https://sparql.dblp.org/"
     kinds = ("dblp",)
+    titles_per_query = 40
     root = "https://sparql.dblp.org/sparql"
-
-    def __init__(self, *args: Any) -> None:
-        super().__init__(*args)
-        self._titles: dict[str, list[Paper]] = {}
 
     async def _papers(self, chosen: str) -> list[Paper]:
         """Full records of the publications that the graph pattern binds to ?pub and ?title."""
@@ -114,28 +107,11 @@ class DBLP(Provider):
         papers.sort(key=lambda paper: (-(paper.year or 0), paper.id))
         return Page(papers, offset + limit if len(papers) == limit else None)
 
-    def knows(self, title: str) -> bool:
-        return fold(title) in self._titles
-
     async def by_title(self, titles: list[str]) -> list[Paper]:
-        """Works with exactly these titles; every title of a call shares its queries."""
-        wanted = {fold(t): t for t in titles if len(words(t)) > 1}
-        missing = [t for key, t in wanted.items() if key not in self._titles]
-        if len(self._titles) > 5000:
-            self._titles.clear()
-        for start in range(0, len(missing), BATCH):
-            batch = missing[start : start + BATCH]
-            found = await self._papers(
-                "{ SELECT DISTINCT ?title WHERE { "
-                + " UNION ".join(map(self._exact, batch))
-                + " } }"
-            )
-            for title in batch:
-                key = fold(title)
-                self._titles[key] = [paper for paper in found if fold(paper.title) == key]
-        return [
-            paper.model_copy(deep=True) for key in wanted for paper in self._titles.get(key, [])
-        ]
+        exact = " UNION ".join(self._exact(title) for title in titles if len(words(title)) > 1)
+        if not exact:
+            return []
+        return await self._papers(f"{{ SELECT DISTINCT ?title WHERE {{ {exact} }} }}")
 
     @staticmethod
     def _exact(title: str) -> str:

@@ -53,6 +53,8 @@ class Provider:
     kinds: tuple[str, ...] = ()
     capabilities: tuple[str, ...] = ("search", "resolve")
     max_limit = 50
+    # More than one when the source can look several titles up at once.
+    titles_per_query = 1
 
     def __init__(self, http: HTTP, settings: Settings):
         self.http = http
@@ -140,6 +142,11 @@ class Provider:
     def title_query(self, title: str) -> str:
         """The search that finds a work by its exact title."""
         return title
+
+    async def by_title(self, titles: list[str]) -> list[Paper]:
+        """Records with one of these titles, from one query. Callers compare the titles."""
+        query = " OR ".join(self.title_query(title[:500]) for title in titles)
+        return (await self.search(query, min(self.max_limit, 5 * len(titles)), 0)).papers
 
     async def resolve(self, identifier: Identifier) -> Paper:
         raise ProviderError(

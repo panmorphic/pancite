@@ -48,7 +48,7 @@ def main() -> None:
             f"#!{sys.executable}\n"
             "from mcp import StdioServerParameters\n"
             "from pancite import panwrite\n"
-            f"panwrite.server_parameters=lambda: StdioServerParameters(command={sys.executable!r},args=[{str(server)!r}])\n"
+            f"panwrite.server_parameters=lambda *_: StdioServerParameters(command={sys.executable!r},args=[{str(server)!r}])\n"
             "panwrite.run()\n"
         )
         bridge.chmod(0o700)

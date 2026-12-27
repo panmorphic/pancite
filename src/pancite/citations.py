@@ -10,7 +10,7 @@ import bibtexparser
 from bibtexparser.bwriter import BibTexWriter
 
 from .models import Author, CitationResult, EnhancementResult, Paper
-from .references import parse_bibtex
+from .references import DAMAGED, parse_bibtex
 
 CitationFormat = Literal["bibtex", "ris", "csl-json"]
 # Source type names, without hyphens or spaces: BibTeX entry, CSL type, RIS type.
@@ -42,6 +42,7 @@ def kinds(paper: Paper) -> tuple[str, str, str]:
 
 def warnings(paper: Paper) -> list[str]:
     result = list(paper.warnings)
+    listed = paper.authors + paper.editors
     if not paper.authors and paper.editors:
         result.append("The source lists editors and no authors.")
     elif not paper.authors:
@@ -50,6 +51,10 @@ def warnings(paper: Paper) -> list[str]:
         result.append("The source author list may be incomplete; verify it before publication.")
     if any(not a.family and not a.organization for a in paper.authors):
         result.append("The source gives undivided author names; check how family names are read.")
+    if any(DAMAGED in text for text in (paper.title, paper.venue or "", *(a.name for a in listed))):
+        result.append(
+            "The source record has destroyed letters (�); restore them from the work itself."
+        )
     if paper.year is None:
         result.append("The source did not supply a publication year.")
     result += [

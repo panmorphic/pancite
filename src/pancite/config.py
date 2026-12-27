@@ -18,6 +18,8 @@ class Settings(BaseModel):
     default_providers: tuple[str, ...] = ("crossref", "datacite", "europe_pmc")
     timeout: float = Field(default=12, ge=1, le=120)
     operation_timeout: float = Field(default=40, ge=1, le=300)
+    # A direct bibliography check answers within this time; hosts commonly give up after two minutes.
+    check_timeout: float = Field(default=100, ge=5, le=3600)
     retries: int = Field(default=1, ge=0, le=3)
     concurrency: int = Field(default=6, ge=1, le=20)
     cache_ttl: float = Field(default=300, ge=0, le=86400)
@@ -37,6 +39,7 @@ class Settings(BaseModel):
             "unpaywall_email": "UNPAYWALL_EMAIL",
             "timeout": "PANCITE_TIMEOUT",
             "operation_timeout": "PANCITE_OPERATION_TIMEOUT",
+            "check_timeout": "PANCITE_CHECK_TIMEOUT",
             "retries": "PANCITE_RETRIES",
             "concurrency": "PANCITE_CONCURRENCY",
             "cache_ttl": "PANCITE_CACHE_TTL",

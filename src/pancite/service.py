@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from difflib import SequenceMatcher
 from functools import partial
-from typing import Any, Literal, cast
+from typing import Any, Literal
 from urllib.parse import quote
 
 from .citations import CitationFormat, bibtex, format_citation
@@ -39,7 +39,6 @@ from .models import (
 from .providers import registry
 from .providers.academic import EuropePMC
 from .providers.base import Page, Provider
-from .providers.dblp import DBLP
 from .references import (
     PREPRINTS,
     Reference,
@@ -241,16 +240,11 @@ def deduplicate(papers: list[Paper]) -> list[Paper]:
 task_run: ContextVar[bool] = ContextVar("pancite_task_run", default=False)
 
 
-# Seconds a direct bibliography check may take; MCP hosts commonly give up after two minutes.
-BIBLIOGRAPHY_BUDGET = 100.0
-
-
 class ResearchService:
     def __init__(self, settings: Settings | None = None, http: HTTP | None = None):
         self.settings = settings or Settings.from_env()
         self.http = http or HTTP(self.settings)
         self.providers = registry(self.http, self.settings)
-        self.dblp = cast(DBLP, self.providers["dblp"])
         unknown = set(self.settings.default_providers) - self.providers.keys()
         if unknown or not self.settings.default_providers:
             raise ValueError(
@@ -592,7 +586,12 @@ class ResearchService:
         ref.year = expected_year or ref.year
         return await self.check(ref, providers)
 
-    async def check(self, ref: Reference, providers: list[str] | None = None) -> VerificationResult:
+    async def check(
+        self,
+        ref: Reference,
+        providers: list[str] | None = None,
+        fetched: dict[str, list[Paper]] | None = None,
+    ) -> VerificationResult:
         """Find the work a reference means and compare every field it states with the record."""
 
         def result(status: Any, explanation: str, **values: Any) -> VerificationResult:
@@ -634,7 +633,7 @@ class ResearchService:
             return result("unsupported", "The reference has neither an identifier nor a title.")
         if ref.web and not wrong:
             return result("unsupported", "A web page. Open the link to check it.")
-        candidates, asked, failed = await self._find(ref, providers)
+        candidates, asked, failed = await self._find(ref, providers, fetched)
         issues += failed
         judged = [(self._judge(ref, p, *compare(ref, p)), p) for p in candidates]
         same = [(v, p) for v, p in judged if v.fields.get("title") == "match"]
@@ -748,16 +747,35 @@ class ResearchService:
             explanation=explanation,
         )
 
-    @staticmethod
-    async def _titled(provider: Provider, title: str, whole: str) -> list[Paper]:
-        """Records with this title. Crossref is built to read the whole reference instead."""
-        if isinstance(provider, DBLP):
-            return await provider.by_title([title])
-        query = whole[:1000] if provider.id == "crossref" else provider.title_query(title[:500])
-        return (await provider.search(query, 5, 0)).papers
+    async def _fetch_titles(self, references: list[Reference]) -> dict[str, list[Paper]]:
+        """Records of the references without an identifier, by source, from the sources that look
+        up many titles at once. It spares most of them a Crossref search of several seconds."""
+        titles = [
+            title
+            for ref in references
+            if not (ref.identifier or ref.problem or ref.web)
+            and (title := ref.title or guess_title(ref.text or ""))
+        ]
+        found: dict[str, list[Paper]] = {}
+
+        async def ask(provider: Provider) -> None:
+            size = provider.titles_per_query
+            for start in range(0, len(titles), size):
+                outcome = await self.attempt(
+                    provider, partial(provider.by_title, titles[start : start + size])
+                )
+                if isinstance(outcome, ProviderIssue):
+                    return
+                found[provider.id] = found.get(provider.id, []) + outcome
+
+        await asyncio.gather(*(ask(p) for p in self.providers.values() if p.titles_per_query > 1))
+        return found
 
     async def _find(
-        self, ref: Reference, providers: list[str] | None
+        self,
+        ref: Reference,
+        providers: list[str] | None,
+        fetched: dict[str, list[Paper]] | None = None,
     ) -> tuple[list[Paper], list[str], list[ProviderIssue]]:
         """Records that may be the referenced work, the sources that answered, and the failures.
 
@@ -774,35 +792,48 @@ class ResearchService:
             if self.settings.semantic_scholar_api_key:
                 others.append("semantic_scholar")
             waves = [[self.providers["crossref"]], [self.providers[name] for name in others]]
-            if self.dblp.knows(title):
-                waves.insert(0, [self.dblp])  # Already fetched for the whole bibliography.
-        papers: list[Paper] = []
-        asked: list[str] = []
+
+        async def ask(provider: Provider) -> list[Paper]:
+            if provider.id == "crossref":
+                return (await provider.search(whole[:1000], 5, 0)).papers
+            return await provider.by_title([title])
+
+        def fits(paper: Paper) -> bool:
+            fields = compare(ref, paper)[0]
+            settled = "differs" not in (fields.get("authors"), fields.get("year"))
+            # A preprint does not settle a reference that names a journal or a conference.
+            published = paper.type not in PREPRINTS or fields.get("venue") != "unknown"
+            return means(ref, paper, fields) and settled and published
+
+        papers = [
+            paper
+            for found in (fetched or {}).values()
+            for paper in found
+            if same_title(paper.title, title)
+        ]
+        # DBLP answers for exact titles, so its first answer is complete; Europe PMC's is a page.
+        asked = ["dblp"] if "dblp" in (fetched or {}) else []
         issues: list[ProviderIssue] = []
         for wave in waves:
-            wave = [p for p in wave if p.id not in asked]
-            outcomes = await asyncio.gather(
-                *(self.attempt(p, partial(self._titled, p, title, whole)) for p in wave)
-            )
+            if any(map(fits, papers)):
+                break
+            wave = [provider for provider in wave if provider.id not in asked]
+            outcomes = await asyncio.gather(*(self.attempt(p, partial(ask, p)) for p in wave))
             for provider, outcome in zip(wave, outcomes, strict=True):
                 if isinstance(outcome, ProviderIssue):
                     issues.append(outcome)
                 else:
                     asked.append(provider.id)
                     papers += outcome
-            judged = ((p, compare(ref, p)[0]) for p in papers)
-            if any(
-                means(ref, p, fields)
-                and "differs" not in (fields.get("authors"), fields.get("year"))
-                for p, fields in judged
-            ):
-                break
         for index, paper in enumerate(papers):
-            # DBLP names the work; the DOI's own record knows retractions and full details.
+            # These name the work; the DOI's own record knows retractions and full details.
             doi = paper.identifiers.get("doi")
-            if doi and "dblp" in paper.identifiers and means(ref, paper, compare(ref, paper)[0]):
+            named = {"dblp", "europe_pmc"} & paper.identifiers.keys()
+            if doi and named and fits(paper):
                 try:
-                    papers[index] = (await self.resolve(doi)).paper
+                    record = (await self.resolve(doi)).paper
+                    # Sources may spell one title differently; the match found above stands.
+                    papers[index] = record if fits(record) else merge(paper, record)
                 except ProviderError as exc:
                     issues.append(exc.issue)
         papers = list({paper.id: paper for paper in papers}.values())
@@ -826,15 +857,16 @@ class ResearchService:
         """
         gate = asyncio.Semaphore(8)
         finished = 0
-        budget = None if task_run.get() else BIBLIOGRAPHY_BUDGET
+        budget = None if task_run.get() else self.settings.check_timeout
         deadline = budget and asyncio.get_running_loop().time() + budget
         queued = task_run.set(True)
+        fetched: dict[str, list[Paper]] = {}
 
         async def item(ref: Reference) -> VerificationResult:
             nonlocal finished
             try:
                 async with asyncio.timeout_at(deadline), gate:
-                    result = await self.check(ref, providers)
+                    result = await self.check(ref, providers, fetched)
             except TimeoutError:
                 result = VerificationResult(
                     status="unavailable",
@@ -849,13 +881,8 @@ class ResearchService:
             return result
 
         try:
-            titles = [
-                ref.title or guess_title(ref.text or "")
-                for ref in references
-                if not (ref.identifier or ref.problem or ref.web)
-            ]
-            if titles and providers is None:
-                await self.attempt(self.dblp, partial(self.dblp.by_title, titles))
+            if providers is None:
+                fetched = await self._fetch_titles(references)
             items = await asyncio.gather(*map(item, references))
         finally:
             task_run.reset(queued)

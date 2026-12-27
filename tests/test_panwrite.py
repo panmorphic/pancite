@@ -167,7 +167,7 @@ def test_bridge_closes_hung_stdio_server(tmp_path, cancel):
     bridge = tmp_path / "bridge.py"
     bridge.write_text(
         "from pancite import panwrite\nfrom mcp import StdioServerParameters\n"
-        f"panwrite.server_parameters=lambda: StdioServerParameters(command={sys.executable!r},args=[{str(server)!r}])\n"
+        f"panwrite.server_parameters=lambda *_: StdioServerParameters(command={sys.executable!r},args=[{str(server)!r}])\n"
         "panwrite.run()\n"
     )
     with subprocess.Popen(

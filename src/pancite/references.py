@@ -21,6 +21,7 @@ from .models import Author, Difference, Paper
 
 State = Literal["match", "differs", "unknown"]
 MAX_ENTRIES = 300
+DAMAGED = "\ufffd"
 PREPRINTS = frozenset({"preprint", "posted-content"})
 # Journal names come with and without these: PNAS of the United States of America.
 STOPWORDS = frozenset(
@@ -593,9 +594,16 @@ def compare(ref: Reference, paper: Paper) -> tuple[dict[str, State], list[Differ
 
     if ref.title:
         # PubMed puts its own translation of a foreign title in brackets.
-        translated = ref.title.startswith("[") and ref.title.rstrip(".").endswith("]")
-        agrees: State = "match" if same_title(ref.title, paper.title) else "differs"
-        note("title", "unknown" if translated else agrees, ref.title, paper.title)
+        unclear = ref.title.startswith("[") and ref.title.rstrip(".").endswith("]")
+        # Some deposits lost their accented letters.
+        unclear = unclear or DAMAGED in paper.title
+        same = same_title(ref.title, paper.title)
+        note(
+            "title",
+            "match" if same else "unknown" if unclear else "differs",
+            ref.title,
+            paper.title,
+        )
     if ref.authors:
         fields["authors"], difference = _authors(ref, paper)
         if difference:
@@ -609,8 +617,8 @@ def compare(ref: Reference, paper: Paper) -> tuple[dict[str, State], list[Differ
     for name in ("volume", "issue"):
         claimed, source = getattr(ref, name), getattr(paper, name)
         if claimed:
-            same = _number(claimed, source, paper) if source else "unknown"
-            note(name, same, claimed, source)
+            state = _number(claimed, source, paper) if source else "unknown"
+            note(name, state, claimed, source)
     if ref.pages:
         note(
             "pages",

@@ -101,11 +101,15 @@ class Request(Model):
         return self.timeout_seconds or {"impact": 90, "check": 180}.get(self.operation, 20)
 
 
-def server_parameters() -> StdioServerParameters:
+def server_parameters(seconds: int = 100) -> StdioServerParameters:
     return StdioServerParameters(
         command=sys.executable,
         args=["-m", "pancite", "--no-env-file"],
-        env={key: os.environ[key] for key in ENVIRONMENT if key in os.environ},
+        env={
+            **{key: os.environ[key] for key in ENVIRONMENT if key in os.environ},
+            # Partial results must arrive before this process gives up.
+            "PANCITE_CHECK_TIMEOUT": str(max(5, seconds - 10)),
+        },
     )
 
 
@@ -121,7 +125,7 @@ async def execute(request: Request, server: Any = None) -> dict[str, Any]:
             async with Client(
                 server
                 if server is not None
-                else stdio_client(server_parameters(), errlog=diagnostics),
+                else stdio_client(server_parameters(request.timeout), errlog=diagnostics),
                 read_timeout_seconds=request.timeout,
             ) as client:
                 arguments: dict[str, Any] = {}

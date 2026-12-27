@@ -18,6 +18,7 @@ class EuropePMC(Provider):
     description = "Biomedical literature including PubMed and PMC; references, citations and open-access links."
     documentation = "https://europepmc.org/RestfulWebService"
     kinds = ("doi", "pmid", "pmcid", "europe_pmc")
+    titles_per_query = 10
     capabilities = ("search", "resolve", "citations", "references")
     root = "https://www.ebi.ac.uk/europepmc/webservices/rest"
 
