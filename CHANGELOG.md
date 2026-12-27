@@ -5,8 +5,8 @@
 PanCite now checks every field of a reference, and whole bibliographies at once. Earlier versions
 compared only title and year, so a reference with invented authors, journal or pages was reported
 as `verified`; check bibliographies again that relied on it. Measured on 170 references curated by
-PubMed with one field broken at a time, 1,382 of 1,403 broken references are caught (98.5%), and in
-the others the field is reported as `unknown`. 0.5.2 caught 264 of 627 on the first half of that set.
+PubMed with one field broken at a time, 1,382 of 1,403 broken references are caught (98.5%). The
+others come out as `unknown` (13) or `unavailable` (8), none as a match. 0.5.2 caught 264 of 627 on the first half of that set.
 
 New:
 
