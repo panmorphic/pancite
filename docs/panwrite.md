@@ -1,10 +1,10 @@
 # PanCite + PanWrite
 
 **PanCite finds and checks research sources. PanWrite turns research into a writing workflow.**
-The companion links PanWrite's existing citation-search command to PanCite through real MCP
-stdio, preserving provenance and candidate status. PanCite 0.5.2 includes the companion.
-It speaks `pancite.panwrite/v1` and returns each source record in `pancite`. Use a
-PanWrite release that selects `--backend=pancite` and reads `PANWRITE_PANCITE_COMMAND`.
+The companion `pancite-panwrite` serves PanWrite's `citation-search`, `bib-verify` and
+`bib-impact` commands through real MCP stdio. PanCite 0.5.2 includes it. It speaks
+`pancite.panwrite/v1` and returns each source record in `pancite`. The commands below are those of
+PanWrite 1.5; earlier releases also need `--backend=pancite` for a search.
 
 ## Install the companion
 
@@ -15,7 +15,7 @@ pancite-panwrite --check
 
 Keep `pancite-panwrite` on the PATH used by PanWrite, or set `PANWRITE_PANCITE_COMMAND` to its
 absolute installed path. On Windows, use the installed `pancite-panwrite.exe` path. The
-companion is a separate Python installation; adding the PanWrite backend does not install it.
+companion is a separate Python installation; PanWrite does not install it.
 
 ## Develop and verify the paired checkouts
 
@@ -38,19 +38,19 @@ Set the companion path in the environment launching PanWrite, using your actual 
 ```bash
 export PANWRITE_PANCITE_COMMAND=/absolute/path/to/pancite/.venv/bin/pancite-panwrite
 node ../panwrite/pancode/plugin/tools/panwrite-tool.js citation-search \
-  --backend=pancite --query="reproducible research" --limit=5 --timeout=30
+  --query="reproducible research" --limit=5 --timeout=30
+node ../panwrite/pancode/plugin/tools/panwrite-tool.js bib-verify --bib=refs.bib --all
 ```
 
-The search contacts Crossref, DataCite and Europe PMC. For computer-science topics, use
-`--providers=dblp,arxiv`. Optional graph, commercial and institutional providers use
+The search contacts Crossref, DataCite and Europe PMC unless `--providers` names others. Optional graph, commercial and institutional providers use
 the [documented credential names](providers.md) and must be selected explicitly.
 The companion ignores `.env` files and `PANCITE_DEFAULT_PROVIDERS`; set optional keys in
 the launching environment. Only selected providers' credentials pass through PanWrite.
 
 ## Use it in a writing workflow
 
-Ask PanWrite to use its approved citation-search operation with `--backend=pancite` and
-record the selected providers and query scope in the network approval. Preserve each result's
+In a project marked confidential, PanWrite first shows the author the exact words a search would
+send. Preserve each result's
 `pancite` source record alongside its candidate BibTeX in the research evidence table.
 Review warnings and partial provider errors. Independently verify identifiers and claim
 support before adopting a reference in the manuscript.
@@ -58,8 +58,8 @@ support before adopting a reference in the manuscript.
 PanWrite owns bibliography files, project state and user approval. PanCite returns records
 without writing to the project. A title search remains a set of candidates, even when a
 provider supplies a DOI. Candidate BibTeX never adds `panwrite_status=official`. Citation counts
-remain separate observations, and the backend preserves provider order rather than inventing
-an impact or relevance score. Only `--intent=balanced` is supported on this backend.
+remain separate observations, and provider order is kept rather than an invented impact or
+relevance score.
 
 The displayed result limit is 1–25 overall; native PanCite limits are per provider. Metadata
 records both the fetched-page count and the displayed count. Upstream pagination information
@@ -134,17 +134,16 @@ client installation or the complete PanWrite workflow on those systems.
 For all PanCite tools, configure PanCite directly in your MCP client using the README,
 or install the [PanCite Agent Plugin](../pancode/README.md) in PanCode, or the repository root
 as a Claude Code or Codex plugin.
-That native connection is independent of PanWrite's search backend; no public listing, hosted
+That native connection is independent of the companion; no public listing, hosted
 endpoint or client lifecycle certification is claimed.
 
 ## Failure and removal
 
-No hidden provider fallback occurs when the selected backend fails. Check
+No hidden provider fallback occurs when a search fails. Check
 `pancite-panwrite --check`, the executable path, selected provider configuration and
 `metadata.errors`. `--offline` blocks the network operation before process launch. Requests
 have bounded queries, output, nesting and timeouts; cancellation closes the MCP server.
 Third-party stderr is not relayed into the workflow.
 
-Omit `--backend=pancite` to return to PanWrite's existing backend. Unset
-`PANWRITE_PANCITE_COMMAND` and remove the separately installed Python environment if desired.
+To remove the companion, unset `PANWRITE_PANCITE_COMMAND` and uninstall the Python package.
 No background service or registration is created by the bridge.

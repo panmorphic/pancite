@@ -67,7 +67,6 @@ def main() -> None:
                 node,
                 str(dispatcher),
                 "citation-search",
-                "--backend=pancite",
                 "--query=reliable research",
                 "--providers=crossref",
                 "--limit=1",
@@ -80,8 +79,8 @@ def main() -> None:
                 capture_output=True,
                 text=True,
                 timeout=20,
-                check=True,
             )
+            assert result.returncode == 0, result.stderr
             data = json.loads(result.stdout)
             paper = data["results"][0]
             assert paper["verification"] == "candidate"
@@ -96,7 +95,7 @@ def main() -> None:
                 text=True,
                 timeout=5,
             )
-            assert offline.returncode != 0 and not offline.stdout
+            assert offline.returncode != 0 and "offline" in offline.stderr and not offline.stdout
             print(
                 f"PASS {target}: generated dispatcher -> bridge -> real MCP stdio -> fixture; offline gate"
             )
