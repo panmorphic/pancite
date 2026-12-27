@@ -44,10 +44,11 @@ NOT_FOUND    zhang2023
 1 mismatch, 1 not_found, 1 retracted, 1 verified
 ```
 
-It reads `.bib`, `.ris`, CSL-JSON, and text with one formatted reference per line. `--json` prints
-the full result and `--all` lists verified entries too. The exit code is 0 when nothing needs
-attention, 1 when something does and 2 when the file cannot be read, so it fits a build or a
-pre-submission hook.
+It reads `.bib`, `.ris`, CSL-JSON, and text with one formatted reference per line. Check the `.bib`
+file when there is one: formatted text does not say which part is what, so more errors pass.
+`--json` prints the full result and `--all` lists verified entries too. The exit code is 0 when
+nothing needs attention, 1 when something does and 2 when the file cannot be read, so it fits a
+build or a pre-submission hook.
 
 In an assistant, ask: *Check refs.bib with PanCite and tell me what to fix.* The
 `check-bibliography` tool takes the file itself from clients with the MCP files extension, such as
@@ -157,11 +158,12 @@ extension get a task to poll for long calls; tasks live in memory for an hour.
 
 | Provider | Coverage | Access |
 |---|---|---|
-| `crossref` | Publisher metadata, retraction and correction notices | Free; searched by default |
+| `crossref` | Publisher metadata, reference lists, retraction and correction notices | Free; searched by default |
 | `datacite` | Datasets, software, preprints | Free; searched by default |
 | `europe_pmc` | Biomedicine: PubMed and PMC, with retraction notices | Free; searched by default |
 | `arxiv` | Preprints | Free; one request per three seconds |
 | `dblp` | Computer science, including papers without a DOI | Free; one request per ten seconds |
+| `opencitations` | Which works cite a DOI | Free |
 | `google_patents` | Patents and applications, by number only | Free |
 | `semantic_scholar` | Citation graph | Free, often throttled; optional `SEMANTIC_SCHOLAR_API_KEY` |
 | `openalex` | Multidisciplinary graph | `OPENALEX_API_KEY` |

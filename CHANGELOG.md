@@ -5,8 +5,10 @@
 PanCite now checks every field of a reference, and whole bibliographies at once. Earlier versions
 compared only title and year, so a reference with invented authors, journal or pages was reported
 as `verified`; check bibliographies again that relied on it. Measured on 170 references curated by
-PubMed with one field broken at a time, 1,382 of 1,403 broken references are caught (98.5%). The
-others come out as `unknown` (13) or `unavailable` (8), none as a match. 0.5.2 caught 264 of 627 on the first half of that set.
+PubMed with one field broken at a time, 1,382 of 1,403 broken BibTeX entries are caught (98.5%). The
+others come out as `unknown` (13) or `unavailable` (8), none as a match. 0.5.2 caught 264 of 627 on
+the first half of that set. The same references as formatted text give 1,344 (95.8%), and 17 of the
+missed ones pass as a match, so check the `.bib` file when there is one.
 
 New:
 
@@ -16,6 +18,7 @@ New:
   entries, with a source-backed entry for each that differs.
 - `pancite check FILE` does the same from a shell, with exit code 1 when something needs attention.
 - `dblp` as a source: computer science papers without a DOI, such as NeurIPS, ICLR and USENIX.
+- `opencitations` as a source: the works that cite a DOI. `crossref` now gives reference lists.
 - `google_patents` as a source: patents by number, exported as `@patent`.
 - Retraction, correction and expression-of-concern notices from publishers, Retraction Watch and
   PubMed, in `notices`. Before, a retracted paper was exported without a warning.
@@ -30,6 +33,8 @@ Changed, and able to break a caller:
   `status` can also be `retracted`, `unsupported` or `unreadable`. `fields` marks each stated field.
   A reference without an identifier that matches one work by title and authors is now `verified`
   instead of always `ambiguous`.
+- `related-papers` no longer defaults to Semantic Scholar, which often refuses callers without a key.
+  Without `provider` it asks the open indexes first and names every source that failed.
 - `search-papers` leaves empty fields out of records unless `detail` is `full`.
 - arXiv identifiers resolve at DataCite first, which has family and given names apart. An arXiv DOI
   is read as the arXiv identifier.

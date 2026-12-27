@@ -24,10 +24,16 @@ MAX_ENTRIES = 300
 DAMAGED = "\ufffd"
 PREPRINTS = frozenset({"preprint", "posted-content"})
 # Journal names come with and without these: PNAS of the United States of America.
-STOPWORDS = frozenset(
-    "a america an and at de der des die for in la le of on states the to und united usa with".split()
+# Letters that are not a plain letter with an accent.
+LETTERS = str.maketrans(
+    {"æ": "ae", "œ": "oe", "ø": "o", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "ı": "i"}
 )
-SOCIETIES = frozenset("aaas acm acs aip aps ieee ifip iop rsc siam spie usa usenix".split())
+STOPWORDS = frozenset(
+    "a america an and at de der des die et for in la le of on states the to und united usa with".split()
+)
+SOCIETIES = frozenset(
+    "aaas acm acs aip aps biomed bmc bmj ieee ifip iop jama plos rsc siam spie usa usenix".split()
+)
 VENUE_FILLER = STOPWORDS | frozenset(
     "acm annual conf conference ieee int international intl meeting proc proceedings symposium "
     "usenix workshop".split()
@@ -305,8 +311,9 @@ def guess_title(text: str) -> str:
     if quoted := re.search(r"[\"“”‘]([^\"“”]{8,}?)[,.]?[\"“”’]", text):
         return quoted[1]
     text = re.sub(r"https?://\S+|\bdoi:\S+", "", text)
-    parts = re.split(r"(?<=[a-z)\d][.?!])\s+|\(\d{4}\w?\)[.,:]?\s*", text)
-    return max(parts, key=lambda part: len(re.findall(r"\b[a-z]{2,}\b", part))).strip(" .")
+    parts = re.split(r"(?<=\w)[.?!]\s+(?=[A-Z\d])|\(\d{4}\w?\)[.,:]?\s*", text)
+    small = re.compile(r"\b(?!and\b|et\b|al\b|in\b)[a-z]{2,}\b")
+    return max(parts, key=lambda part: len(small.findall(part))).strip(" .")
 
 
 def _formatted(text: str) -> list[Reference]:
@@ -359,10 +366,8 @@ def read_references(format: str, text: str) -> list[Reference]:
 def fold(value: str) -> str:
     """Letters and digits only, without case, accents, markup or the spelling of Greek letters."""
     value = re.sub(r"<[^>]+>", "", value).replace("&", " and ")
-    for letter, plain in (("ß", "ss"), ("ø", "o"), ("Ø", "o"), ("ł", "l"), ("Ł", "l")):
-        value = value.replace(letter, plain)
     result = []
-    for char in unicodedata.normalize("NFKD", value).casefold():
+    for char in unicodedata.normalize("NFKD", value).casefold().translate(LETTERS):
         if "\u0370" <= char <= "\u03ff":
             char = unicodedata.name(char, "").rpartition(" ")[2].casefold()
         if char.isalnum():
@@ -464,7 +469,18 @@ def _abbreviates(short: list[str], long: list[str]) -> bool:
         letters = iter(b)
         return a[0] == b[0] and all(char in letters for char in a)
 
-    return len(short) == len(long) and all(map(shortens, short, long))
+    if len(short) == len(long) == 1:
+        return long[0].startswith(short[0])  # Neurology is not Neuroradiology.
+    if len(short) == len(long):
+        return all(map(shortens, short, long))
+    # Long names lose words too: Proc Math Phys Eng Sci. The last word must still be the last, for
+    # Int J Environ Res is not the International Journal of Environmental Research and Public Health.
+    rest = iter(long[:-1])
+    return (
+        4 <= len(short) < len(long)
+        and shortens(short[-1], long[-1])
+        and all(any(shortens(a, b) for b in rest) for a in short[:-1])
+    )
 
 
 def _spells(letters: str, words: list[str], used: int = 0) -> bool:
@@ -477,10 +493,12 @@ def _spells(letters: str, words: list[str], used: int = 0) -> bool:
 
 
 def _acronyms(name: str) -> set[str]:
-    """Words written as acronyms, without the societies that many venues share."""
-    if name.isupper() and len(name.split()) > 1:
+    """Words written as acronyms, without the societies and families that many venues share."""
+    if name.isupper() and len(set(_words(name)) - SOCIETIES) > 1:
         return set()  # A name in capitals throughout.
-    return {fold(w) for w in re.findall(r"\b\w*[A-Z]\w*[A-Z]\w*", name)} - SOCIETIES
+    return {fold(w) for w in re.findall(r"\b\w*[A-Z]\w*[A-Z]\w*", name)} - (
+        SOCIETIES if len(_words(name)) > 1 else set()
+    )
 
 
 def _venue(claimed: str, paper: Paper) -> State:
@@ -493,15 +511,18 @@ def _venue(claimed: str, paper: Paper) -> State:
 
     def head(name: str) -> list[str]:
         name = re.split(r"\s*[:;(\[]|\s+[=–—-]\s+", name)[0] or name
+        name = re.sub(r"\bU\.?\s?S\.?\s?A\b|\b[dl]['’]", "", name)
         return [w for w in _words(name) if w not in STOPWORDS]
 
     mine = head(claimed)
-    whole = _words(claimed)
+    whole = [w for w in _words(claimed) if w != "series"]
     for name in names:
         theirs = head(name)
         if not mine or not theirs or "".join(mine) == "".join(theirs):
             return "match"
-        if _abbreviates(mine, theirs) or _abbreviates(theirs, mine):
+        full = [w for w in _words(name) if w != "series"]
+        pairs = ((mine, theirs), (theirs, mine), (whole, full), (full, whole))
+        if any(_abbreviates(*pair) for pair in pairs):
             return "match"
         if _acronyms(claimed) & _acronyms(name):
             return "match"
@@ -564,7 +585,11 @@ def means(ref: Reference, paper: Paper, fields: dict[str, State]) -> bool:
         return True
     source = paper.authors or paper.editors
     if ref.text:
-        return _name(source[0].family or source[0].name) in _name(ref.text)
+        return any(
+            w in _name(ref.text)
+            for w in map(_name, _words(source[0].family or source[0].name))
+            if len(w) > 3
+        )
     return any(_same_person(a, b) for a in ref.authors for b in source)
 
 
@@ -624,36 +649,111 @@ def compare(ref: Reference, paper: Paper) -> tuple[dict[str, State], list[Differ
     return fields, differences
 
 
+def _around(text: str, title: str) -> tuple[str, str]:
+    """The text before the title, which is the authors in every common style, and after it."""
+    # Its two ends are enough: what lies between may carry markup, such as a superscript.
+    words = [re.escape(w) for w in re.findall(r"\w+", title)]
+    start, end = (r"\b" + r"\W+".join(part) + r"\b" for part in (words[:3], words[-3:]))
+    found = re.search(rf"(?={start}).*?{end}", text, re.I | re.S)
+    if not found:
+        return "", ""
+    # A section label may stand between them: "Structural biology.", "Graphene:".
+    before = re.sub(
+        r"(?<=[.\]] )(?:[^.,;]*\b(?!and\b)[a-z]{3,}[^.,;]*[.:]|[^.,;]*:)\s*$",
+        "",
+        text[: found.start()],
+    )
+    return before, text[found.end() :]
+
+
+def _journal(after: str, paper: Paper) -> State:
+    """Judge the journal's name, which stands between the title and the first number."""
+    stated = re.match(r"\W*(?:in\b\W*)?([^\d(\[]*?)\W*(?:\bvol\w*\W*)?[\d(]", after, re.I)
+    if not stated or not _words(stated[1]) or re.search(r"rxiv|preprint|press", stated[1], re.I):
+        return "unknown"
+    states = {_venue(part, paper) for part in (stated[1], stated[1].split(",")[0])}
+    return "differs" if states == {"differs"} else "match" if "match" in states else "unknown"
+
+
 def _within(text: str, paper: Paper) -> tuple[dict[str, State], list[Difference]]:
-    """Look for the record's title, authors and year inside a formatted reference."""
+    """Look for the record's fields inside a formatted reference.
+
+    Only what the text clearly labels can differ; a field that cannot be told apart is left out.
+    """
     fields: dict[str, State] = {}
-    differences = []
-    body = fold(text)
-    title = [paper.title, *_segments(paper.title)]
-    fields["title"] = "match" if any(fold(t) in body for t in title) else "differs"
-    people = paper.authors or paper.editors
+    differences: list[Difference] = []
+
+    def note(name: str, state: State, claimed: str, source: str | None) -> None:
+        fields[name] = state
+        if state == "differs":
+            differences.append(Difference(field=name, claimed=claimed, source=source))
+
+    plain = re.sub(r"https?://\S+|\b(?:doi:\s*)?10\.\d{4,9}/\S+", " ", text)
+    body = fold(plain)
+    words = {_name(w) for w in _words(plain)}
+
+    def shows(part: str) -> bool:
+        # A title without its subtitle is fine; one whose other half is there but altered is not.
+        rest = {_name(w) for w in _words(paper.title)} - {_name(w) for w in _words(part)}
+        return fold(part) in body and len(rest & words) * 2 < max(1, len(rest))
+
+    shown = next((t for t in _segments(paper.title) if shows(t)), None)
+    title = paper.title if fold(paper.title) in body else shown
+    translated = re.search(r"\[[^\]\d][^\]]{8,}\]", plain)
+    missing: State = "unknown" if translated or DAMAGED in paper.title else "differs"
+    note("title", "match" if title else missing, text[:300], paper.title)
+
+    before, after = _around(plain, title) if title else ("", "")
+    people = [a for a in paper.authors or paper.editors if _words(a.name)]
     if people:
-        shortened = re.search(r"\bet\s+al\b|\bothers\b|…|\.\.\.", text)
-        names = [_name(a.family or a.name) for a in (people[:1] if shortened else people)]
-        absent = [a for a, n in zip(people, names, strict=False) if n not in _name(text)]
-        fields["authors"] = "differs" if absent else "match"
-        if absent:
-            differences.append(
-                Difference(
-                    field="authors", claimed="missing: " + _listed(absent), source=_listed(people)
-                )
-            )
+
+        def named(person: Author) -> bool:
+            # An undivided name counts when its first or last word is there.
+            parts = [_name(w) for w in _words(person.family or person.name)]
+            return bool(({parts[0], parts[-1]} if not person.family else set(parts)) & words)
+
+        shortened = re.search(r"\bet\s+al\b|\bothers\b|…|\.\.\.", plain)
+        absent = [a for a in (people[:1] if shortened else people) if not named(a)]
+        # What stands before the title is the author list; every name there must be an author's.
+        theirs = {_name(w) for a in people for w in _words(a.name)}
+        extra = [
+            w
+            for w in re.findall(r"[^\W\d_][\w'’-]{2,}", before)
+            if w[0].isupper() and w.upper() != w and not {_name(x) for x in _words(w)} & theirs
+        ]
+        # Patents are cited by number and title, often without the inventors.
+        silent = paper.type == "patent" and not any(map(named, people))
+        state: State = "unknown" if silent else "differs" if absent or extra else "match"
+        detail = [f"missing: {_listed(absent)}"] if absent else []
+        detail += [f"not in the source: {', '.join(extra)}"] if extra else []
+        note("authors", state, ", ".join(detail), _listed(people))
     if known := years(paper):
-        stated = {int(y) for y in re.findall(r"\b(?:1[4-9]|20)\d\d\b", text)}
-        fields["year"] = "match" if stated & known else "differs" if stated else "unknown"
-        if fields["year"] == "differs":
-            differences.append(
-                Difference(
-                    field="year",
-                    claimed=", ".join(map(str, sorted(stated))),
-                    source=" or ".join(map(str, sorted(known))),
-                )
-            )
-    if fields["title"] == "differs":
-        differences.insert(0, Difference(field="title", claimed=text[:300], source=paper.title))
+        stated = {int(y) for y in re.findall(r"\b(?:1[4-9]|20)\d\d\b", plain)}
+        state = "match" if stated & known else "differs" if stated else "unknown"
+        note(
+            "year", state, ", ".join(map(str, sorted(stated))), " or ".join(map(str, sorted(known)))
+        )
+    if paper.venue and paper.type not in PREPRINTS:
+        names = [name for name in (paper.venue, *paper.venue_aliases) if name]
+        there = any(fold(name) in body or _acronyms(name) & _acronyms(plain) for name in names)
+        # Only a journal has a fixed place in the text; another venue's absence proves nothing.
+        state = _journal(after, paper) if paper.type == "journal-article" else "unknown"
+        note("venue", "match" if there else state, after[:120].strip(" .,"), paper.venue)
+    # vol. 33 / 521(7553) / 131:1-7 / 521, 436-444
+    number = re.search(
+        r"\bvol(?:ume|\.)?\s*(\d+)"
+        r"|(?<!suppl )(?<!chapter )(?<!no\. )(?<!p\. )(?<!p\.)\b(\d{1,3})(?:\s?\(\d+\)|:\s?[a-z]?\d|,\s?\d+\s?[-–—]\s?\d)",
+        plain,
+        re.I,
+    )
+    if number and paper.volume:
+        claimed = number[1] or number[2]
+        note("volume", _number(claimed, paper.volume, paper), claimed, paper.volume)
+    span = r"([a-z]?\d+(?:\s?[-–—]+\s?[a-z]?\d+)?)\b"
+    labelled = re.findall(r"(?:\bpp?\.?\s*|\)\s?:\s?|\d:\s?)" + span, plain, re.I)
+    ranges = [s for s in re.findall(r"\b" + span, plain, re.I) if re.search(r"[-–—]", s)]
+    if paper.pages and (stated_pages := labelled or ranges):
+        states = [_pages(pages, paper.pages) for pages in stated_pages]
+        state = "match" if "match" in states else "unknown" if not labelled else states[0]
+        note("pages", state, "; ".join(stated_pages), paper.pages)
     return fields, differences

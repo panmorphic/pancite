@@ -69,7 +69,7 @@ class Request(Model):
     operation: Literal["search", "providers", "impact", "check"] = "search"
     query: Annotated[str, Field(min_length=1, max_length=512)] | None = None
     # Omitted: crossref, datacite and europe_pmc for search; semantic_scholar, openalex for impact.
-    providers: Annotated[list[Provider], Field(min_length=1, max_length=12)] | None = None
+    providers: Annotated[list[Provider], Field(min_length=1, max_length=13)] | None = None
     limit: Annotated[int, Field(strict=True, ge=1, le=25)] = 10
     year: Annotated[int, Field(strict=True, ge=1000, le=2200)] | None = None
     bibliography: Annotated[Text, Field(min_length=1, max_length=1_000_000)] | None = None

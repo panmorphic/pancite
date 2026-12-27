@@ -36,8 +36,8 @@ stay in server configuration; never supply credentials in tool arguments.
 ## Sources and results
 
 Call list-providers to see which sources are configured. Use dblp and arxiv for computer science,
-europe_pmc for biomedicine, datacite for data and software, crossref for publisher metadata and
-semantic_scholar or openalex for citation graphs. Patents are looked up by number
+europe_pmc for biomedicine, datacite for data and software, crossref for publisher metadata.
+related-papers picks its source itself; name one only for the next page. Patents are looked up by number
 (patent:US10452538B2), not searched. Commercial and institutional sources run only when the user
 has configured and asked for them. citation-impact reports citation and influential-citation counts
 for up to 25 works. Follow next_offsets or next_cursors one provider at a time. Keep preprints and

@@ -13,7 +13,7 @@ from .citations import bibtex
 from .http import ProviderError
 from .models import BibliographyResult, Difference, Paper, ProviderIssue, VerificationResult
 from .providers.base import Provider
-from .records import merge
+from .records import merge, same_work
 from .references import (
     PREPRINTS,
     Reference,
@@ -121,9 +121,28 @@ class ReferenceChecker:
         known = [(v, p) for v, p in same if means(ref, p, v.fields)]
         if known:
             # Prefer the record that agrees most, and a published work over its preprint.
-            verdict, paper = min(
-                known, key=lambda vp: (len(vp[0].differences), vp[1].type in PREPRINTS)
-            )
+            def rank(choice: tuple[VerificationResult, Paper]) -> tuple[int, bool, int]:
+                states = list(choice[0].fields.values())
+                return (
+                    len(choice[0].differences),
+                    choice[1].type in PREPRINTS,
+                    -states.count("match"),
+                )
+
+            known.sort(key=rank)
+            verdict, paper = known[0]
+            rivals = [
+                p for v, p in known if rank((v, p)) == rank(known[0]) and not same_work(p, paper)
+            ]
+            if rivals and not wrong:
+                return result(
+                    "ambiguous",
+                    "Several works fit this reference equally well, such as a paper and its poster. "
+                    "Add pages or the identifier of the one you mean.",
+                    fields=verdict.fields,
+                    candidates=[paper, *rivals][:5],
+                    issues=issues,
+                )
             verdict.issues = issues
             differing = {d.field for d in verdict.differences}
             if not wrong and {"year", "venue"} <= differing:
@@ -168,7 +187,7 @@ class ReferenceChecker:
                 differences=wrong + same[0][0].differences,
                 issues=issues,
             )
-        if ref.url and not wrong and not ref.venue and ref.text is None:
+        if ref.url and not wrong and not ref.venue:
             return result(
                 "unsupported",
                 "A web page or document outside the scholarly sources. Open the link to check it.",

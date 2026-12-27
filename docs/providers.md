@@ -10,7 +10,8 @@ ones were not: no account was used, and their adapters are tested with recorded 
 that publishers deposit. PanCite joins title and subtitle, uses the year of the issue or print
 edition and keeps the earlier online date in `online_date`, and separates a book series from the
 book. `notices` holds retractions, corrections and expressions of concern from the publisher and
-from Retraction Watch. Anonymous callers get one request at a time, five records or one search per
+from Retraction Watch. `related-papers` reads the reference lists that publishers deposit;
+entries without a DOI are shown as the publisher wrote them, with a warning. Anonymous callers get one request at a time, five records or one search per
 second; `PANCITE_CONTACT_EMAIL` raises that.
 
 **[DataCite](https://support.datacite.org/docs/api)** has datasets, software and repository
@@ -30,6 +31,10 @@ and a published version as a notice.
 DOI, such as NeurIPS, ICLR and USENIX. PanCite uses its public query service, asks at most once in
 ten seconds as its `robots.txt` requests, and looks up all titles of a bibliography in one query. A
 search requires every word in the title and returns the newest first.
+
+**[OpenCitations](https://opencitations.net/index/api/v2)** lists the works that cite a DOI, newest
+first, and Crossref describes them. It times out for works cited tens of thousands of times;
+`related-papers` then asks Europe PMC, Semantic Scholar and, with its key, OpenAlex.
 
 **[Google Patents](https://patents.google.com/)** supplies title, inventors, original assignee and
 dates of a patent or application by its number. PanCite reads only the page of that number, which

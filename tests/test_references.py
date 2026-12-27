@@ -92,6 +92,13 @@ def test_one_wrong_field_is_the_one_reported(old, new, field):
         ("NATURE", "Nature Communications", "journal-article", "differs"),
         ("IEEE Transactions on Computers", "IEEE Transactions on Robotics", "journal-article", "differs"),
         ("PNAS", "Proceedings of the National Academy of Sciences", "journal-article", "match"),
+        ("IEEE TPDS", "IEEE Transactions on Parallel and Distributed Systems", "journal-article", "match"),
+        ("Proc Natl Acad Sci U S A", "Proceedings of the National Academy of Sciences", "journal-article", "match"),
+        ("Surg Oncol Clin N Am", "Surgical Oncology Clinics of North America", "journal-article", "match"),
+        ("Int J Environ Res", "International Journal of Environmental Research and Public Health", "journal-article", "differs"),
+        ("PLoS One", "PLOS Computational Biology", "journal-article", "differs"),
+        ("Neurology", "Neuroradiology", "journal-article", "differs"),
+        ("Laeknabladid", "Læknablaðið", "journal-article", "match"),
         ("CVPR", "2016 IEEE Conference on Computer Vision and Pattern Recognition", "proceedings-article", "match"),
         ("NeurIPS", "Advances in Neural Information Processing Systems 30", "proceedings-article", "match"),
         ("SOSP", "International Conference on Machine Learning", "proceedings-article", "unknown"),
@@ -178,6 +185,48 @@ async def test_formatted_references_are_found_and_compared():
     assert (result.status, result.identifier) == ("verified", "doi:10.1093/bioinformatics/btp616")
     late = await service_for(handler).checker.verify(good.replace("2010", "2014"))
     assert late.status == "mismatch" and late.differences[0].field == "year"
+
+
+TEXT = (
+    "Robinson MD, McCarthy DJ, Müller GK. Structural biology. edgeR: a Bioconductor package for "
+    "differential expression. Bioinformatics. 2010;26(1):139-140."
+)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "field"),
+    [
+        ("Robinson MD", "Robinson MD, Zzyx Q", "authors"),
+        ("McCarthy DJ, ", "", "authors"),
+        ("2010;", "2013;", "year"),
+        ("Bioinformatics.", "Curr Opin Lipidol.", "venue"),
+        ("26(1)", "27(1)", "volume"),
+        ("26(1)", "27", "volume"),
+        ("139-140", "239-240", "pages"),
+        ("differential expression", "differential methylation", "title"),
+    ],
+)
+def test_one_wrong_field_of_a_formatted_reference_is_the_one_reported(old, new, field):
+    ((ref,), (wrong,)) = (read_references("text", t) for t in (TEXT, TEXT.replace(old, new)))
+    assert compare(ref, record())[1] == []
+    assert [d.field for d in compare(wrong, record())[1]] == [field]
+
+
+async def test_a_paper_and_its_poster_are_not_told_apart_by_guessing():
+    poster = RECORD | {"DOI": "10.1093/poster", "volume": "9", "page": "7-8"}
+
+    def handler(request):
+        works = [RECORD, poster] if request.url.host == "api.crossref.org" else []
+        return httpx.Response(200 if works else 404, json={"message": {"items": works}})
+
+    title_only = ENTRY.replace(", doi = {10.1093/bioinformatics/btp616}", "")
+    for part in ("volume = {26}, number = {1},", "pages = {139--40},"):
+        title_only = title_only.replace(part, "")
+    checker = service_for(handler).checker
+    result = await checker.verify(title_only)
+    assert result.status == "ambiguous" and len(result.candidates) == 2
+    result = await checker.verify(title_only.replace("year =", "pages = {139--40}, year ="))
+    assert (result.status, result.paper.id) == ("verified", record().id)
 
 
 async def test_a_bibliography_reports_every_entry_in_its_own_terms():

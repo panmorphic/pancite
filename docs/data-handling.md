@@ -9,7 +9,8 @@ nothing to disk; responses stay in a memory cache for five minutes and end with 
 |---|---|---|
 | `search-papers`, `find-scholar-id` | The query, word for word | Every selected source |
 | `check-bibliography`, `verify-citation`, `pancite check` | Identifiers of the cited works; for entries without one, the title, first author and year, or the formatted reference | Crossref and DBLP first, then arXiv, Europe PMC and DataCite, and Semantic Scholar when its key is set |
-| `resolve-paper`, `get-citation`, `batch-citations`, `paper-metrics`, `related-papers` | The identifier | The source it belongs to; for a DOI also doi.org when no source knows it |
+| `resolve-paper`, `get-citation`, `batch-citations`, `paper-metrics` | The identifier | The source it belongs to; for a DOI also doi.org when no source knows it |
+| `related-papers` | The identifier | Crossref or OpenCitations, then Europe PMC, Semantic Scholar and OpenAlex until one answers |
 | `citation-impact` | Identifier or title | Semantic Scholar, then OpenAlex when its key is set |
 | `find-open-access` | The DOI, and `UNPAYWALL_EMAIL` when set | Unpaywall or Europe PMC |
 | `enhance-citation`, `list-providers` | Nothing | |
