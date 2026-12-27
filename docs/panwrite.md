@@ -2,14 +2,14 @@
 
 **PanCite finds and checks research sources. PanWrite turns research into a writing workflow.**
 The companion `pancite-panwrite` serves PanWrite's `citation-search`, `bib-verify` and
-`bib-impact` commands through real MCP stdio. PanCite 0.5.2 includes it. It speaks
+`bib-impact` commands through real MCP stdio. `bib-verify` needs PanCite 0.6.0 or later. It speaks
 `pancite.panwrite/v1` and returns each source record in `pancite`. The commands below are those of
 PanWrite 1.5; earlier releases also need `--backend=pancite` for a search.
 
 ## Install the companion
 
 ```bash
-uv tool install pancite==0.5.2
+uv tool install pancite==0.6.0
 pancite-panwrite --check
 ```
 

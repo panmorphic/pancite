@@ -1,6 +1,6 @@
 # PanCite MCP
 
-<img src="https://raw.githubusercontent.com/panmorphic/pancite/v0.5.2/assets/pancite.svg" alt="PanCite" width="88" height="88" align="right">
+<img src="https://raw.githubusercontent.com/panmorphic/pancite/v0.6.0/assets/pancite.svg" alt="PanCite" width="88" height="88" align="right">
 
 **Finds scholarly sources, checks references field by field, and exports citations from the record.**
 
@@ -16,15 +16,15 @@ language model fill in a bibliographic field.
 - **Search** several indexes at once, follow citations and references, find open-access copies.
 
 [Check a bibliography](#check-a-bibliography) · [Install](#install) · [Tools](#tools) ·
-[Sources](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/providers.md) · [Confidential work](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/data-handling.md) ·
-[PanWrite](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/panwrite.md) · [Troubleshooting](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/troubleshooting.md)
+[Sources](https://github.com/panmorphic/pancite/blob/v0.6.0/docs/providers.md) · [Confidential work](https://github.com/panmorphic/pancite/blob/v0.6.0/docs/data-handling.md) ·
+[PanWrite](https://github.com/panmorphic/pancite/blob/v0.6.0/docs/panwrite.md) · [Troubleshooting](https://github.com/panmorphic/pancite/blob/v0.6.0/docs/troubleshooting.md)
 
 ## Check a bibliography
 
 In a shell, with [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer:
 
 ```bash
-uvx --from pancite==0.5.2 pancite check refs.bib
+uvx --from pancite==0.6.0 pancite check refs.bib
 ```
 
 ```text
@@ -86,13 +86,13 @@ For an MCP client with an `mcpServers` configuration:
   "mcpServers": {
     "pancite": {
       "command": "uvx",
-      "args": ["--from", "pancite==0.5.2", "pancite", "--no-env-file"]
+      "args": ["--from", "pancite==0.6.0", "pancite", "--no-env-file"]
     }
   }
 }
 ```
 
-If the client cannot find `uvx`, use its absolute path. `uv tool install pancite==0.5.2` installs
+If the client cannot find `uvx`, use its absolute path. `uv tool install pancite==0.6.0` installs
 `pancite` and the PanWrite companion `pancite-panwrite` permanently. `pancite --transport
 streamable-http --port 8000` serves local HTTP clients at `http://127.0.0.1:8000/mcp`; it binds to
 loopback only and has no authentication.
@@ -174,10 +174,10 @@ extension get a task to poll for long calls; tasks live in memory for an hour.
 Paid and metered sources are asked only when a call names them or
 `PANCITE_DEFAULT_PROVIDERS` lists them; setting a key is not enough. The paid and institutional
 adapters are tested against recorded responses, not live accounts. Details are in
-[providers](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/providers.md).
+[providers](https://github.com/panmorphic/pancite/blob/v0.6.0/docs/providers.md).
 
 A search query goes to every selected source. Do not put an unpublished idea into one;
-[confidential work](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/data-handling.md) says what leaves the machine.
+[confidential work](https://github.com/panmorphic/pancite/blob/v0.6.0/docs/data-handling.md) says what leaves the machine.
 
 ## Configuration
 

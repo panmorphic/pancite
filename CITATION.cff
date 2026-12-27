@@ -19,7 +19,7 @@ contact:
 repository-code: "https://github.com/panmorphic/pancite"
 url: "https://pypi.org/project/pancite/"
 license-url: "https://github.com/panmorphic/pancite/blob/master/LICENSE"
-version: "0.5.2"
+version: "0.6.0"
 date-released: "2026-12-27"
 keywords:
   - "citations"

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-27
 
 PanCite now checks every field of a reference, and whole bibliographies at once. Earlier versions
 compared only title and year, so a reference with invented authors, journal or pages was reported
@@ -24,7 +24,8 @@ New:
   PubMed, in `notices`. Before, a retracted paper was exported without a warning.
 - A DOI no source knows is looked up at doi.org, which tells an unregistered DOI from one of another
   agency (`registered_elsewhere`).
-- `pancite-panwrite` accepts `operation: "check"` and names errors that a caller can correct.
+- `pancite-panwrite` accepts `operation: "check"`, which PanWrite 1.5 uses for `bib-verify`, and
+  names errors that a caller can correct.
 - `scripts/benchmark_check.py` measures the check against live PubMed records.
 
 Changed, and able to break a caller:
