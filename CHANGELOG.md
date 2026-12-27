@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.2 — 2026-12-27
 
 - PanCite is now source-available under the Panmorphic License 1.0. Releases up to 0.5.1 stay under Apache-2.0.
 
