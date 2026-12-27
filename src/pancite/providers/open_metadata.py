@@ -3,8 +3,9 @@
 from typing import Any
 from urllib.parse import quote
 
-from ..identifiers import ARXIV_DOI, Identifier, normalize_doi, title_key
+from ..identifiers import ARXIV_DOI, Identifier, normalize_doi
 from ..models import Author, Metric, Notice, Paper
+from ..references import fold
 from .base import Page, Provider, clean, first, integer
 
 
@@ -52,7 +53,7 @@ class Crossref(Provider):
         title = clean(first(data.get("title"))) or ""
         for part in map(clean, data.get("subtitle") or []):
             # Publishers deposit "Hermes" and its subtitle apart; some repeat it in the title.
-            if part and title and title_key(part) not in title_key(title):
+            if part and title and fold(part) not in fold(title):
                 title += (" " if title[-1] in ":?!.–—" else ": ") + part
         # Crossref's published date is the earliest one. References use the year of the issue.
         issue = data.get("journal-issue") or {}

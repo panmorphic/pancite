@@ -14,7 +14,7 @@ from urllib.parse import quote
 from .citations import CitationFormat, bibtex, format_citation
 from .config import Settings
 from .http import HTTP, ProviderError
-from .identifiers import Identifier, normalize_doi, parse_identifier, title_key
+from .identifiers import Identifier, normalize_doi, parse_identifier
 from .models import (
     AccessLocation,
     AccessResult,
@@ -91,9 +91,9 @@ def same_work(left: Paper, right: Paper) -> bool:
     left_author = left.authors[0].family or left.authors[0].name
     right_author = right.authors[0].family or right.authors[0].name
     return (
-        len(title_key(left.title)) >= 20
-        and title_key(left.title) == title_key(right.title)
-        and title_key(left_author) == title_key(right_author)
+        len(fold(left.title)) >= 17
+        and fold(left.title) == fold(right.title)
+        and fold(left_author) == fold(right_author)
     )
 
 
@@ -155,7 +155,7 @@ def merge(left: Paper, right: Paper) -> Paper:
     result.notices += [n for n in right.notices if (n.type, n.identifier) not in announced]
     if right.is_retracted is not None:
         result.is_retracted = bool(result.is_retracted or right.is_retracted)
-    if title_key(left.title) != title_key(right.title):
+    if fold(left.title) != fold(right.title):
         result.warnings.append(f"Source titles differ; retained {left.title!r}.")
     result.sources += [
         s

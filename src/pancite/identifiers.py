@@ -142,7 +142,3 @@ def find_identifier(text: str) -> Identifier | None:
     if found := re.search(r"\bPMID:?\s*(\d+)", text, re.I):
         return Identifier("pmid", found[1])
     return None
-
-
-def title_key(title: str) -> str:
-    return " ".join(re.findall(r"\w+", title.casefold()))

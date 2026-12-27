@@ -266,20 +266,15 @@ def _csl(text: str) -> list[Reference]:
     result = []
     for item in items:
         value = {k: str(v).strip() for k, v in item.items() if isinstance(v, str | int | float)}
-        people = [
-            Author(
-                name=a.get("literal")
-                or " ".join(
-                    filter(None, [a.get("given"), a.get("non-dropping-particle"), a.get("family")])
-                )
-                or "?",
-                family=" ".join(filter(None, [a.get("non-dropping-particle"), a.get("family")]))
-                or None,
-                given=a.get("given"),
-            )
-            for a in item.get("author") or item.get("editor") or []
-            if isinstance(a, dict)
-        ]
+        people = []
+        listed = item.get("author") or item.get("editor")
+        for person in listed if isinstance(listed, list) else []:
+            part = person if isinstance(person, dict) else {}
+            part = {k: v for k, v in part.items() if isinstance(v, str)}
+            family = " ".join(filter(None, map(part.get, ("non-dropping-particle", "family"))))
+            name = part.get("literal") or f"{part.get('given', '')} {family}".strip()
+            if name:
+                people.append(Author(name=name, family=family or None, given=part.get("given")))
         identifier = parse_identifier(value.get("DOI", "")) or parse_identifier(
             f"pmid:{value.get('PMID', '')}"
         )
