@@ -33,6 +33,7 @@ from mcp.types import (
 from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, model_validator
 
 from . import __version__
+from .checking import task_run
 from .citations import CitationFormat, enhance
 from .config import Settings
 from .files import (
@@ -61,8 +62,9 @@ from .models import (
     VerificationResult,
 )
 from .providers import ProviderId
+from .records import minimal
 from .references import read_references
-from .service import ResearchService, minimal, task_run
+from .service import ResearchService
 from .skills import Skill, SkillsExtension
 from .tasks import TasksExtension
 
@@ -387,7 +389,7 @@ def create_server(
             if not task_run.get():
                 await ctx.report_progress(done, total, f"Checked {done}/{total} references")
 
-        result = await _service(ctx).bibliography(
+        result = await _service(ctx).checker.bibliography(
             read_references(format, cast(str, bibliography)), _ids(providers), progress
         )
         if not include_records:
@@ -649,7 +651,7 @@ def create_server(
         format = "text"
         if file:
             format, citation = read_file(file, REFERENCE_ACCEPT)
-        return await _service(ctx).verify(
+        return await _service(ctx).checker.verify(
             cast(str, citation), expected_title, expected_year, _ids(providers), format
         )
 

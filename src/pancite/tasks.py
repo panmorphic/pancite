@@ -23,7 +23,7 @@ from mcp.types import INTERNAL_ERROR, INVALID_PARAMS, CallToolRequestParams, Req
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import BaseModel, ConfigDict, Field
 
-from .service import task_run
+from .checking import task_run
 
 TASKS_EXTENSION = "io.modelcontextprotocol/tasks"
 TASK_TTL_MS = 3_600_000

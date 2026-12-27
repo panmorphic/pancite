@@ -6,11 +6,12 @@ import json
 import sys
 from pathlib import Path
 
+from .checking import task_run
 from .config import Settings
 from .files import FORMATS
 from .models import BibliographyResult, VerificationResult
 from .references import Reference, read_references
-from .service import ResearchService, task_run
+from .service import ResearchService
 
 GOOD = ("verified", "unsupported")
 
@@ -43,7 +44,7 @@ async def _run(references: list[Reference]) -> BibliographyResult:
             print(f"\r{done}/{total}", end="" if done < total else "\n", file=sys.stderr)
 
     try:
-        return await service.bibliography(references, progress=progress)
+        return await service.checker.bibliography(references, progress=progress)
     finally:
         await service.close()
 

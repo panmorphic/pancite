@@ -174,9 +174,9 @@ async def test_formatted_references_are_found_and_compared():
         )
 
     good = "M. D. Robinson, D. J. McCarthy, G. K. Müller, “edgeR: a Bioconductor package for differential expression,” Bioinformatics, 26, 2010."
-    result = await service_for(handler).verify(good)
+    result = await service_for(handler).checker.verify(good)
     assert (result.status, result.identifier) == ("verified", "doi:10.1093/bioinformatics/btp616")
-    late = await service_for(handler).verify(good.replace("2010", "2014"))
+    late = await service_for(handler).checker.verify(good.replace("2010", "2014"))
     assert late.status == "mismatch" and late.differences[0].field == "year"
 
 
@@ -221,7 +221,7 @@ async def test_a_bibliography_reports_every_entry_in_its_own_terms():
             "@online{web, title={A market report}, url={https://example.com/r}}",
         ]
     )
-    result = await service_for(handler).bibliography(read_references("bibtex", text))
+    result = await service_for(handler).checker.bibliography(read_references("bibtex", text))
     assert {item.key: item.status for item in result.items} == {
         "edger": "verified",
         "again": "verified",
@@ -246,7 +246,7 @@ async def test_a_wrong_doi_is_answered_with_the_right_one():
         return httpx.Response(404)
 
     wrong = ENTRY.replace("btp616", "btp999")
-    result = await service_for(handler).verify(wrong)
+    result = await service_for(handler).checker.verify(wrong)
     assert result.status == "mismatch"
     assert result.differences[0].field == "identifier"
     assert result.differences[0].source == "doi:10.1093/bioinformatics/btp616"
@@ -265,11 +265,11 @@ async def test_a_patent_is_read_from_its_own_page():
     )
     entry = "@patent{p, title={Task scores {\\&} NUMA}, author={Goyal, Vivek}, number={10,452,538}, nationality={United States}, year={2019}}"
     service = service_for(lambda request: httpx.Response(200, text=page))
-    result = await service.verify(entry)
+    result = await service.checker.verify(entry)
     assert (result.status, result.identifier) == ("verified", "patent:US10452538B2")
     exported = (await service.citation("US 10,452,538 B2")).citation
     assert exported.startswith("@patent{") and "holder = {Red Hat Inc}" in exported
-    other = await service.verify("patent:US9999999B1")
+    other = await service.checker.verify("patent:US9999999B1")
     assert other.status == "unavailable"  # The page answered for another number.
 
 
@@ -295,7 +295,7 @@ async def test_dblp_is_asked_once_for_all_titles_and_finds_papers_without_a_doi(
     entry = "@inproceedings{%s, title={%s}, author={Sculley, D. and Holt, Gary}, booktitle={Advances in Neural Information Processing Systems}, year={2015}}"
     text = entry % ("debt", "Hidden technical debt in machine learning systems")
     text += "\n" + entry % ("other", "Another paper that nobody wrote")
-    result = await service_for(handler).bibliography(read_references("bibtex", text))
+    result = await service_for(handler).checker.bibliography(read_references("bibtex", text))
     assert [item.status for item in result.items] == ["verified", "unavailable"]
     assert result.items[0].identifier == "dblp:conf/nips/SculleyHGDPECYC15"
     assert set(result.items[0].fields.values()) == {"match"}

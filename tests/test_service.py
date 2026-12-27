@@ -6,7 +6,8 @@ import pytest
 from pancite.config import Settings
 from pancite.http import HTTP, ProviderError
 from pancite.models import Author, ImpactEntry, Paper, ProviderIssue
-from pancite.service import ResearchService, deduplicate, merge, same_work
+from pancite.records import deduplicate, merge, same_work
+from pancite.service import ResearchService
 
 
 def work(doi="10.1234/a", title="An exact title of a research paper", **kwargs):
@@ -115,11 +116,11 @@ async def test_verification_compares_supplied_fields_and_distinguishes_outage(re
         )
     ) as client:
         service = ResearchService(Settings(), HTTP(Settings(), client))
-        mismatch = await service.verify(
+        mismatch = await service.checker.verify(
             "10.1234/example", expected_title="A different title", expected_year=2023
         )
         assert mismatch.status == "mismatch" and len(mismatch.differences) == 2
-        verified = await service.verify(
+        verified = await service.checker.verify(
             "10.1234/example", expected_title="Reliable Research & Data", expected_year=2024
         )
         assert verified.status == "verified"
@@ -128,7 +129,7 @@ async def test_verification_compares_supplied_fields_and_distinguishes_outage(re
     ) as client:
         settings = Settings(retries=0)
         service = ResearchService(settings, HTTP(settings, client))
-        result = await service.verify("10.1234/example")
+        result = await service.checker.verify("10.1234/example")
         assert result.status == "unavailable"
 
 
@@ -141,7 +142,7 @@ async def test_title_only_match_remains_ambiguous(records):
         )
     ) as client:
         service = ResearchService(Settings(), HTTP(Settings(), client))
-        result = await service.verify("Reliable Research & Data", providers=["crossref"])
+        result = await service.checker.verify("Reliable Research & Data", providers=["crossref"])
     assert result.status == "ambiguous"
 
 
@@ -294,7 +295,7 @@ async def test_generated_bibtex_can_be_verified_without_escape_mismatches(record
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         service = ResearchService(Settings(), HTTP(Settings(), client))
         paper = service.providers["crossref"].parse(record)
-        result = await service.verify(format_citation(paper).citation)
+        result = await service.checker.verify(format_citation(paper).citation)
     assert result.status == "verified"
 
 
