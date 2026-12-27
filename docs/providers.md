@@ -1,94 +1,79 @@
-# Provider contracts and access
+# Sources
 
-PanCite uses documented APIs through a common asynchronous HTTP client. Provider terms, quotas,
-coverage and account entitlements can change independently of a PanCite release. Documentation
-and public API behavior were checked on **2026-09-16**. No paid or institutional account was used
-to validate this upgrade.
+Each source has its own coverage, limits and terms, which can change without a PanCite release.
+Behaviour below was checked against the live services on **2026-12-27**. The paid and institutional
+ones were not: no account was used, and their adapters are tested with recorded responses.
 
-## Open metadata
+## Open sources
 
-**[Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/)** is the first
-choice for publisher-deposited DOI metadata. PanCite uses bibliographic search and exact DOI
-lookup, with optional `mailto` polite-pool identification. Citation counts are the provider's
-`is-referenced-by-count`. Not every record includes an abstract, references, authors or complete
-publication details. A retraction notice linked through `update-to` is not the same as a complete
-retraction check of the target paper.
+**[Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/)** has the metadata
+that publishers deposit. PanCite joins title and subtitle, uses the year of the issue or print
+edition and keeps the earlier online date in `online_date`, and separates a book series from the
+book. `notices` holds retractions, corrections and expressions of concern from the publisher and
+from Retraction Watch. Anonymous callers get one request at a time, five records or one search per
+second; `PANCITE_CONTACT_EMAIL` raises that.
 
-**[DataCite](https://support.datacite.org/docs/api)** complements Crossref with datasets, software,
-repository deposits and other research outputs. Both are searched by default, and DOI resolution
-falls back from Crossref to DataCite. Versioned and unversioned dataset DOIs remain distinct.
-Search is page based; retain the same page size while following offsets.
+**[DataCite](https://support.datacite.org/docs/api)** has datasets, software and repository
+deposits. arXiv registers every paper there with family and given names apart, so arXiv identifiers
+are resolved here first.
 
-## Academic and subject-specific sources
+**[Europe PMC](https://europepmc.org/RestfulWebService)** has PubMed and PMC, including PubMed's
+retraction notices. Search pages with a cursor. Native syntax works: `TITLE:"deep learning"`,
+`AUTH_LAST:LeCun`. A PMC ID alone does not imply an open licence.
 
-**[Europe PMC](https://europepmc.org/RestfulWebService)** supplies biomedical metadata, including
-PubMed and PMC identifiers. This adapter uses Europe PMC's API; it does not claim to be a direct
-NCBI E-utilities adapter. Search and lookup request core metadata. Search uses native `cursorMark` pagination (the API
-ignores numeric page arguments); `next_cursors` supplies the token for the next request. Citation/reference graph pages
-may contain less metadata than full records. A PMC ID alone does not imply an open license.
-Use native syntax such as `TITLE:"deep learning"`, `AUTH_LAST:LeCun` or `DOI:10.1038/nature14539`.
+**[arXiv](https://info.arxiv.org/help/api/user-manual.html)** is asked at most once in three
+seconds. A plain query requires every word that is not a stopword; `ti:`, `au:`, `cat:`, `AND` and `OR` pass
+through. Versions are reduced to the base identifier. A withdrawn paper is reported as retracted,
+and a published version as a notice.
 
-**[arXiv](https://info.arxiv.org/help/api/user-manual.html)** supplies Atom records. Requests are
-paced at least three seconds apart within one server process; multiple instances need coordinated
-rate limiting. arXiv versions normalize to the base arXiv identifier for discovery. The preprint
-record remains distinguished from a known published record, even when it reports the publication's
-DOI. Revision-specific preservation is a future feature. Native fields such as `ti:`, `au:` and
-`cat:` are accepted. A bare query becomes an `all:` search.
+**[DBLP](https://sparql.dblp.org/)** covers computer science, including conferences that register no
+DOI, such as NeurIPS, ICLR and USENIX. PanCite uses its public query service, asks at most once in
+ten seconds as its `robots.txt` requests, and looks up all titles of a bibliography in one query. A
+search requires every word in the title and returns the newest first.
 
-**[Semantic Scholar](https://api.semanticscholar.org/api-docs/graph)** supports search, exact record
-lookup, citations and references. Anonymous access has shared limits and can return 429 frequently;
-a key may improve reliability, subject to the provider's policy. PanCite requests one API call
-per second per process. `citingPaper` and `citedPaper` are mapped separately. Graph pages are never
-used as a surrogate for `citationCount`.
+**[Google Patents](https://patents.google.com/)** supplies title, inventors, original assignee and
+dates of a patent or application by its number. PanCite reads only the page of that number, which
+the site's `robots.txt` allows; searching is not allowed, so there is no patent search. Legal status
+and current owner are not checked.
 
-**[OpenAlex](https://developers.openalex.org/)** supplies multidisciplinary metadata, citation
-counts, OA locations and graph filters. PanCite requires `OPENALEX_API_KEY` and labels the adapter
-as free credits / metered access. It does not treat successful anonymous requests as a durable
-access guarantee or hardcode a free credit allowance. Work, DOI and PubMed lookups are supported.
+**[doi.org](https://www.doi.org/)** is asked only about a DOI that no source describes. It
+distinguishes a DOI that was never registered from one registered with another agency, whose
+metadata PanCite cannot read.
 
-## Commercial and institutional sources
+**[Semantic Scholar](https://api.semanticscholar.org/api-docs/graph)** has a citation graph. Without
+a key it often answers 429. PanCite sends one request per second.
 
-**[SerpAPI Google Scholar](https://serpapi.com/google-scholar-api)** is explicitly selected through
-`serpapi`, `find-scholar-id`, or a `scholar:` identifier. Its numeric cluster IDs are
-local to Google Scholar, not universal research identifiers. Result IDs are not cluster IDs.
-Citation counts come from `inline_links.cited_by.total`; search snippets are never relabeled as
-abstracts, and author lists are marked incomplete. The adapter supports up to 20 results per page
-and citation traversal, but does not expose a reference-list operation. This is a vendor integration,
-not a Google-supported Scholar API.
+**[OpenAlex](https://developers.openalex.org/)** needs `OPENALEX_API_KEY`. It adds citation counts,
+open-access locations and a citation graph.
 
-**[Elsevier Scopus](https://dev.elsevier.com/documentation/ScopusSearchAPI.wadl)** uses the search
-API with `X-ELS-APIKey` and optional `X-ELS-Insttoken`. Institutional network location, subscription
-and key scope may determine availability. The STANDARD view can contain only a lead author, which
-PanCite marks as incomplete. Plain text is wrapped in `TITLE-ABS-KEY(...)`; advanced Scopus queries are preserved, for example
-`TITLE-ABS-KEY("reproducible research")`. Exact DOI and Scopus ID lookup use constrained search
-queries, and the returned ID is checked. Abstract retrieval, author profiles and graph traversal
-are not advertised by this adapter.
+**[Unpaywall](https://unpaywall.org/products/api)** adds open-access locations to `find-open-access`
+when `UNPAYWALL_EMAIL` is set.
 
-**[Web of Science Starter](https://developer.clarivate.com/apis/wos-starter)** uses the documented
-v1 document endpoint and `X-ApiKey`. Plain text is wrapped in `TS=(...)`; advanced queries such as `TS=("reproducible research")` are preserved. Counts retain
-the reported collection abbreviation and may be absent depending on the subscription. PanCite
-does not claim the capabilities of Web of Science Expanded or the Journals API.
+## Paid and institutional sources
 
-## Open-access enrichment
+**[SerpAPI](https://serpapi.com/google-scholar-api)** and
+**[SearchApi](https://www.searchapi.io/docs/google-scholar-api)** return Google Scholar results.
+Cluster IDs belong to Google Scholar only. Author lists are always marked incomplete, and snippets
+are never presented as abstracts.
 
-**[Unpaywall](https://unpaywall.org/products/api)** is a DOI enrichment service, not a search
-provider. Set `UNPAYWALL_EMAIL` to enable it in `find-open-access`. Locations retain the source's
-license and manuscript version. PanCite returns URLs; it makes no arbitrary outbound request to
-a publisher, repository or user-supplied URL. Without Unpaywall, default DOI workflows also check
-Europe PMC for reported open-access locations.
+**[Scopus](https://dev.elsevier.com/documentation/ScopusSearchAPI.wadl)** depends on key, network and
+subscription. The standard view may name only the first author, which is marked. Plain text is
+searched as `TITLE-ABS-KEY(...)`; Scopus syntax passes through.
 
-## Failure and result policy
+**[Web of Science Starter](https://developer.clarivate.com/apis/wos-starter)** searches plain text as
+`TS=(...)`; its own syntax passes through. Counts name the collection they come from.
 
-- A missing credential becomes `not_configured` before sending a request.
-- 401/403 becomes `access_denied`; 429 becomes `rate_limited` with a cooldown when supplied.
-- Timeout, transport, malformed response and missing-record outcomes remain distinct.
-- Federated search returns usable results plus provider issues. All-provider failure is an MCP
-  tool error, rather than a successful empty literature search.
-- Exact lookup rejects a missing or mismatched requested identifier.
-- Provider payloads are not instructions. Error responses do not expose vendor bodies or keys.
-- Field attribution records where retained values originated. It is not a field-confidence score;
-  metadata is not ranked by an invented universal authority hierarchy.
+## When a source fails
 
-The native response fixtures cover request parameters, parsing and representative failure behavior.
-Live tests with licensed accounts should be run before relying on a commercial adapter in a
-production institutional deployment.
+| Code | Meaning |
+|---|---|
+| `not_configured` | The key is missing; nothing was sent |
+| `access_denied` | The source refused (401 or 403) |
+| `rate_limited` | 429 after several tries, with the waiting time when the source gives one |
+| `network_error`, `timeout`, `upstream_error` | No usable answer |
+| `resting` | Not asked, because its last two requests failed |
+| `not_found` | The source answered and has no such record |
+| `registered_elsewhere` | The DOI exists, but no source here has its metadata |
+| `identifier_mismatch` | The source answered with another record, which was rejected |
+
+One failing source never fails a search or a bibliography; its issue is listed with the results.

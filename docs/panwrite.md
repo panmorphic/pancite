@@ -3,7 +3,7 @@
 **PanCite finds and checks research sources. PanWrite turns research into a writing workflow.**
 The companion links PanWrite's existing citation-search command to PanCite through real MCP
 stdio, preserving provenance and candidate status. PanCite 0.5.2 includes the companion.
-PanCite 0.5.2 speaks `pancite.panwrite/v1` and returns each source record in `pancite`. Use a
+It speaks `pancite.panwrite/v1` and returns each source record in `pancite`. Use a
 PanWrite release that selects `--backend=pancite` and reads `PANWRITE_PANCITE_COMMAND`.
 
 ## Install the companion
@@ -42,7 +42,7 @@ node ../panwrite/pancode/plugin/tools/panwrite-tool.js citation-search \
 ```
 
 The search contacts Crossref, DataCite and Europe PMC. For computer-science topics, use
-`--providers=arxiv,semantic_scholar`, adding `crossref` for published versions. Optional graph, commercial and institutional providers use
+`--providers=dblp,arxiv`. Optional graph, commercial and institutional providers use
 the [documented credential names](providers.md) and must be selected explicitly.
 The companion ignores `.env` files and `PANCITE_DEFAULT_PROVIDERS`; set optional keys in
 the launching environment. Only selected providers' credentials pass through PanWrite.
@@ -78,6 +78,29 @@ providers before the displayed `limit` applies:
  "providers": ["arxiv", "semantic_scholar"], "limit": 10, "limit_total": 10, "detail": "minimal"}
 ```
 
+## Check a bibliography
+
+`operation: "check"` sends the raw text of a bibliography file to the `check-bibliography` tool, so
+no model retypes it:
+
+```json
+{"schema_version": "pancite.panwrite/v1", "operation": "check",
+ "bibliography": "@article{lecun2015, title={Deep learning}, year={2015}, doi={10.1038/nature14539}}"}
+```
+
+It accepts BibTeX, RIS, CSL-JSON or formatted references, at most 300 of them and 1 MiB per
+request. `timeout_seconds` defaults to 180. The check stops ten seconds earlier and returns what it
+did not reach as `unavailable`, so a caller can send those entries again.
+
+`results` has one item per entry in file order: `key`, `status`, `match`, `identifier`, `fields`,
+`differences` (`field`, `claimed`, `source`), `notices`, `correction` (BibTeX from the source record
+under the same key), `duplicate_of`, `candidates` (`id`, `title`, `author`, `year`, `venue`),
+`issues` and `explanation`. The [README](../README.md#check-a-bibliography) explains each status.
+`metadata.counts` has the totals.
+
+A request the caller can correct is answered on stderr with an `error` and a `code`:
+`unsupported_operation`, `request_too_large` or `unusable_bibliography`.
+
 ## Citation impact
 
 `operation: "impact"` sends 1–25 bibliography `entries`, each `{key, title, doi?, year?}`, to
@@ -108,7 +131,7 @@ integration tests qualify the paired PanWrite workflow on Linux. Installed PanCi
 companion diagnostics also pass on Windows and macOS; these checks do not qualify a native
 client installation or the complete PanWrite workflow on those systems.
 
-For all 12 PanCite tools, configure PanCite directly in your MCP client using the README,
+For all PanCite tools, configure PanCite directly in your MCP client using the README,
 or install the [PanCite Agent Plugin](../pancode/README.md) in PanCode, or the repository root
 as a Claude Code or Codex plugin.
 That native connection is independent of PanWrite's search backend; no public listing, hosted

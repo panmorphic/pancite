@@ -1,30 +1,44 @@
-# Data handling and provider access
+# Data handling and confidential work
 
-PanCite is a locally runnable, source-available metadata service. The current project
-does not operate a hosted research service, account system or application telemetry.
+PanCite runs on your machine. It has no hosted service, no account and no telemetry. It writes
+nothing to disk; responses stay in a memory cache for five minutes and end with the process.
 
-Selected provider APIs receive the search query or identifier needed for the operation.
-For example, searching a private project title sends that title to each selected source.
-Optional credentialed providers receive their configured authentication values. Unpaywall
-receives a DOI and configured contact email for optional OA enrichment. Review each
-[provider's terms and documentation](providers.md) before sending confidential queries.
+## What leaves the machine
 
-Metadata responses are cached in process with bounded size and lifetime. Stopping the
-server removes this cache. PanCite does not persist a bibliography, download full texts,
-or send records to an LLM. Your MCP client receives returned metadata and may store it or
-send it to its own model provider under that client's settings and policies.
+| Call | Sent | To |
+|---|---|---|
+| `search-papers`, `find-scholar-id` | The query, word for word | Every selected source |
+| `check-bibliography`, `verify-citation`, `pancite check` | Identifiers of the cited works; for entries without one, the title, first author and year, or the formatted reference | Crossref and DBLP first, then arXiv, Europe PMC and DataCite, and Semantic Scholar when its key is set |
+| `resolve-paper`, `get-citation`, `batch-citations`, `paper-metrics`, `related-papers` | The identifier | The source it belongs to; for a DOI also doi.org when no source knows it |
+| `citation-impact` | Identifier or title | Semantic Scholar, then OpenAlex when its key is set |
+| `find-open-access` | The DOI, and `UNPAYWALL_EMAIL` when set | Unpaywall or Europe PMC |
+| `enhance-citation`, `list-providers` | Nothing | |
 
-API keys are configured outside tool arguments. Provider errors omit raw upstream bodies
-and credential values. Source URLs and metadata are untrusted content; returned links are
-for review, not instructions to execute. Arbitrary input URLs are not fetched.
+`PANCITE_CONTACT_EMAIL` goes to Crossref with each request. API keys go only to their own service
+and never appear in results or errors. Sources see your network address, may log queries, and have
+their own [terms](providers.md).
 
-The PanWrite companion forwards only selected provider credentials and runtime essentials,
-ignores `.env` files, and starts a server per operation. It retains source provenance and
-provider errors in the result. PanWrite separately controls research notes and project files.
+## Unpublished inventions, proposals and papers
 
-The loopback HTTP transport has one local trust boundary. Public or multi-user deployment
-requires authentication, credential isolation and operational controls that are not supplied
-by the current CLI. Local plugin preparation is not a hosted-service privacy certification.
+A search query can disclose the idea it looks for, to services that promise you no confidentiality.
+Disclosure before filing can cost a patent in many countries; ask your patent attorney what counts.
+So:
 
-Software licensing does not grant redistribution rights over every upstream record or
-subscription database. Keep attribution and follow the terms of the selected sources.
+- Search with the general terms of the field, never with a claim, a draft sentence or the name of a
+  confidential project.
+- Prefer look-ups by identifier. `related-papers` walks from a known work to its neighbours, and a
+  patent number returns the patent; neither describes your idea.
+- Have your assistant show each query before it is sent. PanCode runs PanCite's tools without asking,
+  because its plugin declares them `read`. For a confidential project, declare the server yourself and
+  class `search-papers` and `find-scholar-id` as `unknown`; PanCode then asks each time.
+- For a novelty search that has to describe the invention, use a patent attorney or a service that
+  has signed a confidentiality agreement.
+
+Your assistant is a separate matter: it sends the conversation and PanCite's results to its own
+model provider unless the model runs locally.
+
+## Untrusted content
+
+Titles, abstracts and links from sources are data, not instructions. PanCite contacts only its fixed
+hosts and never fetches a URL from a record or a caller. The local HTTP transport has no
+authentication and binds to loopback; a shared deployment needs its own.

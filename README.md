@@ -2,44 +2,83 @@
 
 <img src="https://raw.githubusercontent.com/panmorphic/pancite/v0.5.2/assets/pancite.svg" alt="PanCite" width="88" height="88" align="right">
 
-**Scholarly discovery and citations with evidence you can trace.**
+**Finds scholarly sources, checks references field by field, and exports citations from the record.**
 
-PanCite connects research assistants to open scholarly metadata, specialist academic indexes,
-and optional commercial databases through the Model Context Protocol. Search without an API key,
-resolve stable identifiers, check references against their sources, and export citations without
-asking a language model to invent the missing fields.
+PanCite is an MCP server for the assistant you already use, and a command for your shell. It asks
+Crossref, DataCite, Europe PMC, arXiv, DBLP and Google Patents, needs no API key, and never lets a
+language model fill in a bibliographic field.
 
-This is a citation and metadata service for the assistant you already use. It works alongside
-reference managers such as Zotero and writing environments that support MCP.
+- **Check a bibliography.** Every entry is looked up and its title, authors, year, venue, volume,
+  issue and pages are compared with the source. Retracted works, unregistered DOIs, duplicates and
+  invented references are named.
+- **Export what the source says.** BibTeX, RIS and CSL-JSON are built from the retrieved record.
+  A missing field stays missing and is reported.
+- **Search** several indexes at once, follow citations and references, find open-access copies.
 
-**PanCite 0.5.2** includes the MCP service and the `pancite-panwrite` companion.
-The PanWrite integration needs a PanWrite release that speaks `pancite.panwrite/v1`.
+[Check a bibliography](#check-a-bibliography) · [Install](#install) · [Tools](#tools) ·
+[Sources](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/providers.md) · [Confidential work](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/data-handling.md) ·
+[PanWrite](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/panwrite.md) · [Troubleshooting](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/troubleshooting.md)
 
-[Quick start](#quick-start) · [PanWrite integration](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/panwrite.md) ·
-[Provider guide](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/providers.md) · [Troubleshooting](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/troubleshooting.md) ·
-[Release information](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/release/README.md)
+## Check a bibliography
 
-- **Useful without credentials:** Crossref, DataCite and Europe PMC are the default search sources.
-  arXiv and Semantic Scholar are also available without mandatory keys.
-- **Optional specialist and commercial access:** OpenAlex, Google Scholar through SerpAPI or SearchApi,
-  Scopus and Web of Science Starter have explicit configuration and provider selection.
-- **Source-backed records:** namespaced identifiers, retrieval timestamps, field attribution,
-  incomplete-author warnings and provider-specific citation counts.
-- **Deterministic export:** BibTeX, RIS and CSL-JSON from retrieved metadata. No model is required.
-- **Current MCP:** Python SDK 2.2, the **2026-07-28** specification, structured tool results,
-  resources, prompts, skills, tasks, experimental file arguments, progress, stdio and Streamable HTTP.
-  Earlier clients remain supported by the SDK's legacy protocol path.
-
-## Quick start
-
-Python 3.11+ and [uv](https://docs.astral.sh/uv/) are required.
+In a shell, with [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer:
 
 ```bash
-uvx --from pancite==0.5.2 pancite --version
-uvx --from pancite==0.5.2 pancite --no-env-file --list-providers
+uvx --from pancite==0.5.2 pancite check refs.bib
 ```
 
-For an MCP client with a `mcpServers` configuration:
+```text
+MISMATCH     lecun2015
+             year: 2014
+                   source: 2015
+             source-backed entry:
+             @article{lecun2015,
+               ...
+RETRACTED    mehra2020
+             retraction, 10.1016/s0140-6736(20)31324-6, 2020-06-05, Retraction Watch via Crossref
+             ...
+NOT_FOUND    zhang2023
+             identifier: doi:10.1109/tpds.2023.9999999
+                         source: none
+             The identifier leads to no record, and no work with this title was found in dblp, crossref, ...
+1 mismatch, 1 not_found, 1 retracted, 1 verified
+```
+
+It reads `.bib`, `.ris`, CSL-JSON, and text with one formatted reference per line. `--json` prints
+the full result and `--all` lists verified entries too. The exit code is 0 when nothing needs
+attention, 1 when something does and 2 when the file cannot be read, so it fits a build or a
+pre-submission hook.
+
+In an assistant, ask: *Check refs.bib with PanCite and tell me what to fix.* The
+`check-bibliography` tool takes the file itself from clients with the MCP files extension, such as
+PanCode, and its text from all others. A model that retypes a bibliography can hide the error you
+are looking for; without the extension, let the assistant run the command.
+
+| Status | Meaning |
+|---|---|
+| `verified` | The work exists and no stated field disagrees. A field the record cannot confirm is `unknown` in `fields` |
+| `mismatch` | At least one field disagrees. `differences` has both values, `correction` the entry built from the source |
+| `retracted` | A source reports a retraction, withdrawal or removal; `notices` has the notice and its date |
+| `ambiguous` | Several works fit, or the title exists under other authors; `candidates` lists them |
+| `not_found` | No source has it. It may be invented, or a book, thesis or report without a DOI |
+| `unavailable` | A source failed. This says nothing about the reference; check it again |
+| `unsupported` | A web page or document outside these sources. Open the link |
+| `unreadable` | The entry has a syntax error |
+
+An entry with a DOI takes a fraction of a second. One without a DOI may need a title search at
+Crossref, which takes several seconds and runs one at a time; set `PANCITE_CONTACT_EMAIL` for
+Crossref's faster lane. A call checks at most 300 entries.
+
+**What it does not say.** No status means that a work supports the sentence citing it. Sources make
+mistakes, so a correction is a proposal for you to accept. A missing retraction notice does not
+prove that a work stands.
+
+`scripts/benchmark_check.py` measures this against references curated by PubMed, first as they are
+and then with one field broken at a time.
+
+## Install
+
+For an MCP client with an `mcpServers` configuration:
 
 ```json
 {
@@ -52,32 +91,10 @@ For an MCP client with a `mcpServers` configuration:
 }
 ```
 
-The client starts MCP over stdio. No API key or `.env` file is required. Running the server
-command directly waits for a client; it is not an interactive search shell. If your client
-cannot find `uvx`, use its absolute executable path. The first run downloads the package and
-its dependencies.
-
-For a persistent installation, including the PanWrite companion:
-
-```bash
-uv tool install pancite==0.5.2
-pancite-panwrite --check
-```
-
-The diagnostic starts the actual MCP service and lists providers without querying vendor APIs.
-See the [PanWrite setup](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/panwrite.md) for the separate integration and executable-path setting.
-
-For local HTTP clients:
-
-```bash
-uvx --from pancite==0.5.2 pancite --no-env-file --transport streamable-http --port 8000
-```
-
-Connect to `http://127.0.0.1:8000/mcp`. The CLI binds only to loopback and serves a single trust
-boundary. A public, multi-user deployment needs authentication, credential isolation and its
-own deployment integration; the CLI does not supply those features.
-
-### Agent Plugin
+If the client cannot find `uvx`, use its absolute path. `uv tool install pancite==0.5.2` installs
+`pancite` and the PanWrite companion `pancite-panwrite` permanently. `pancite --transport
+streamable-http --port 8000` serves local HTTP clients at `http://127.0.0.1:8000/mcp`; it binds to
+loopback only and has no authentication.
 
 Claude Code and Codex install PanCite straight from this repository:
 
@@ -86,8 +103,8 @@ claude plugin marketplace add panmorphic/pancite && claude plugin install pancit
 codex plugin marketplace add panmorphic/pancite && codex plugin add pancite@pancite
 ```
 
-PanCode installs the Agent Plugin in `pancode/` from its hub. All three launch this release with
-`uvx`.
+PanCode installs the [Agent Plugin](https://github.com/panmorphic/pancite/blob/master/pancode/README.md)
+from its hub:
 
 ```bash
 pancode hub install plugin:pancite
@@ -95,218 +112,107 @@ pancode mcp trust pancite
 pancode mcp trust pancite --surface   # prints the digest; repeat with --hash <digest>
 ```
 
-PanCode passes the server no key from your shell. Keyed providers need your own user-scope
-declaration with the keys in its `env`. See the
-[plugin page](https://github.com/panmorphic/pancite/blob/master/pancode/README.md).
+## Tools
 
-## Sources and access
-
-| Provider ID | Coverage | Access | Setup |
-|---|---|---|---|
-| `crossref` | Publisher-deposited DOI metadata and citation counts | Free; default | Optional `PANCITE_CONTACT_EMAIL` for the polite pool |
-| `datacite` | Datasets, software and other DOI-registered research outputs | Free; default | None |
-| `europe_pmc` | Biomedical literature, PubMed/PMC records, references and citations | Free; default | None |
-| `arxiv` | Preprints in physics, mathematics, computing and related fields | Free | Select explicitly; paced to one request per three seconds |
-| `semantic_scholar` | Academic Graph discovery and citation traversal | Free/shared anonymous limits; optional key | Optional `SEMANTIC_SCHOLAR_API_KEY` |
-| `openalex` | Multidisciplinary research graph | Free credits / metered account access | `OPENALEX_API_KEY` |
-| `serpapi` | Google Scholar through SerpAPI vendor API | Commercial; account allowances vary | `SERPAPI_API_KEY` |
-| `searchapi` | Google Scholar through SearchApi.io vendor API | Commercial; account allowances vary | `SEARCHAPI_API_KEY` |
-| `scopus` | Elsevier's curated literature index | Institutional/commercial entitlement | `SCOPUS_API_KEY`; optional `SCOPUS_INSTTOKEN` |
-| `wos` | Clarivate Web of Science Starter | Institutional/commercial entitlement | `WOS_API_KEY` |
-
-`find-open-access` can additionally enrich DOI records with **Unpaywall** when
-`UNPAYWALL_EMAIL` is configured. It returns reported legal OA locations and licensing information;
-it does not download PDFs or bypass access restrictions.
-
-Free access is subject to provider rate limits and terms. Anonymous Semantic Scholar can be
-heavily throttled. OpenAlex access policies have changed over time; PanCite requires a key for
-that adapter even when an anonymous request happens to succeed. Institution keys do not by
-themselves guarantee subscription access or access outside an institution's network.
-
-Commercial and metered adapters are called only when selected explicitly, when resolving their
-own namespaced IDs, or when deliberately configured as search defaults. Setting a key alone does
-not add a vendor to default searches. `list-providers` reports configuration, capabilities and
-documentation links without testing access or revealing key values.
-
-## Research workflows
-
-Use PanCite to build a literature shortlist, repair an uncertain reference, check the source
-behind a citation count, or prepare a bibliography for your writing tool. For a full writing
-workflow, the [PanWrite companion](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/panwrite.md) connects discovery to evidence tables, outlines
-and manuscript work while keeping candidate references visible for review.
-
-Ask your assistant to use the tools directly, or start with the `literature-review` and
-`bibliography-audit` MCP prompts. Example tool arguments:
-
-```json
-{"query": "reproducible machine learning benchmarks", "providers": ["crossref", "arxiv"], "limit": 5}
-```
-
-```json
-{"identifier": "10.1038/nature14539", "format": "bibtex"}
-```
+| Tool | Purpose |
+|---|---|
+| `check-bibliography` | Check up to 300 references and report every field that disagrees with its source |
+| `verify-citation` | The same check for one reference: an identifier, a BibTeX entry, a formatted reference or a title |
+| `get-citation`, `batch-citations` | Export one work, or up to 20, as `bibtex`, `ris` or `csl-json` |
+| `search-papers` | Search several sources at once, with deduplication and paging per source |
+| `resolve-paper` | The full record of one identifier, optionally merged from several sources |
+| `related-papers` | Page through the works that cite a work, or that it cites |
+| `citation-impact`, `paper-metrics` | Citation counts per source with the time of observation |
+| `find-open-access` | Reported legal open-access copies, with Unpaywall when configured |
+| `find-scholar-id` | Google Scholar candidates through a paid API |
+| `enhance-citation` | Normalize BibTeX formatting without touching the facts |
+| `list-providers` | Sources, access and configuration, without contacting them |
 
 ```json
 {"citation": "10.1038/nature14539", "expected_title": "Deep learning", "expected_year": 2015}
 ```
 
 ```json
-{"identifier": "PMID:26017442", "direction": "references", "provider": "europe_pmc", "limit": 10}
+{"query": "burst buffers", "providers": ["dblp", "arxiv"], "limit": 5, "detail": "minimal"}
 ```
 
-```json
-{"identifiers": ["10.1038/nature14539", "arxiv:1706.03762"], "format": "csl-json"}
-```
+**Identifiers:** a DOI, `arxiv:1706.03762`, `PMID:26017442`, `PMC12345`, `patent:US10452538B2`,
+`dblp:conf/nips/VaswaniSPUJGKP17`, `openalex:W2919115771`, `s2:<paperId>`, `s2:CorpusId:<number>`,
+`scholar:<clusterId>`, `scopus:<id>` and `WOS:<recordId>`. Patent numbers may be written as in "U.S. Patent No.
+10,452,538 B2". Links to doi.org, arXiv, PubMed, Google Patents and large publishers are read for
+their identifier; other URLs are never fetched. A DOI that no source describes is looked up at
+doi.org, which tells an unregistered DOI from one of another agency.
 
-| Tool | Purpose |
-|---|---|
-| `list-providers` | Inspect source capabilities, access tiers and credential configuration |
-| `search-papers` | Concurrent federated search, conservative deduplication and per-source pagination |
-| `resolve-paper` | Retrieve and validate a DOI or namespaced identifier; optionally merge selected sources |
-| `get-citation` | Export one resolved record as `bibtex`, `ris` or `csl-json` |
-| `verify-citation` | Check that an identifier or BibTeX entry exists and matches supplied title and year; never checks claim support |
-| `batch-citations` | Resolve and export 1–20 identifiers with ordered results, partial failures and progress |
-| `related-papers` | Page through a source's citations or references |
-| `paper-metrics` | Return observed citation counts, separated by provider and index |
-| `citation-impact` | Citation and influential-citation counts for 1–25 works by identifier or checked title match; Semantic Scholar first, OpenAlex as fallback |
-| `find-open-access` | Find source-reported OA locations, with optional Unpaywall enrichment |
-| `enhance-citation` | Normalize BibTeX formatting while preserving supplied bibliographic facts |
-| `find-scholar-id` | Google Scholar discovery through SerpAPI or SearchApi; returns candidates for review |
+**Search** returns up to `limit` records per source, interleaved in each source's own order;
+`limit_total` caps them all. Page one source at a time with its `next_offsets` value and the same
+limit, or with `next_cursors` for Europe PMC. Year and open-access filters apply to the fetched
+page. `detail` is `compact` by default, `minimal` for small context windows and `full` for the
+origin of every field. Abstracts come with `include_abstract: true`.
 
-`search-papers` defaults to 10 results **per provider**, not 10 overall. Results interleave each
-provider's ranking, then merge compatible records. `limit` is 1–50, or at most 20 when using
-SerpAPI or SearchApi. Use each provider's `next_offsets` with the **same limit**, selecting that provider for
-the next call. Europe PMC search uses `next_cursors` instead: pass its token as `cursor`,
-select only `europe_pmc`, keep the same query and limit, and leave `offset` at zero.
-Offsets must be multiples of the limit, up to 10,000. `year_from`, `year_to` and
-`open_access_only` filter the fetched page; unknown values are excluded. Ordering interleaves each
-provider's own ranking, so the first record is the first selected provider's top hit. For
-computer-science topics, select `arxiv` and `semantic_scholar`; plain arXiv queries require every
-non-stopword term, while explicit `ti:`, `abs:`, `AND` or `OR` syntax passes through unchanged. Abstracts are omitted
-from search results by default; set `include_abstract: true` or resolve a record to retrieve them.
-Search records are compact by default: `field_sources` is empty while `sources` still names every
-provider. Set `detail: "full"` or resolve a record for per-field provenance. For small context
-windows, `detail: "minimal"` returns only id, title, year, the first three authors, venue and
-DOI/arXiv/PMID, and `limit_total` caps records across all providers:
-`{"query": "burst buffers", "limit": 5, "limit_total": 5, "detail": "minimal"}`.
-A record without an abstract carries `abstract: null` and `abstract_missing_reason`.
-Provider search languages differ: explicit advanced queries use that provider's syntax.
+**Prompts and skills:** `literature-review` and `bibliography-audit` are MCP prompts. Clients with
+the MCP skills extension also get them, and `evidence-policy`, as skills. Clients with the MCP Tasks
+extension get a task to poll for long calls; tasks live in memory for an hour.
 
-Supported identifiers include `10.1038/nature14539`, `arxiv:1706.03762`, `PMID:26017442`,
-`PMC12345`, `openalex:W2919115771`, `s2:<paperId>`, `s2:CorpusId:<number>`,
-`scholar:<numericClusterId>`, `scopus:<numericId>`, and `WOS:<recordId>`. DOI, arXiv and PubMed
-URLs are recognized. Arbitrary URLs are not fetched, and unprefixed numeric strings are not
-assumed to be PubMed or Scholar IDs.
+## Sources
 
-DOI resolution tries Crossref, DataCite and Europe PMC in order until a matching record is
-retrieved. An explicit `providers` list instead checks each compatible selected source and
-retains evidence and disagreements. Native identifiers route to their corresponding source.
-A title search always returns candidates; it never silently declares the first result a match.
+| Provider | Coverage | Access |
+|---|---|---|
+| `crossref` | Publisher metadata, retraction and correction notices | Free; searched by default |
+| `datacite` | Datasets, software, preprints | Free; searched by default |
+| `europe_pmc` | Biomedicine: PubMed and PMC, with retraction notices | Free; searched by default |
+| `arxiv` | Preprints | Free; one request per three seconds |
+| `dblp` | Computer science, including papers without a DOI | Free; one request per ten seconds |
+| `google_patents` | Patents and applications, by number only | Free |
+| `semantic_scholar` | Citation graph | Free, often throttled; optional `SEMANTIC_SCHOLAR_API_KEY` |
+| `openalex` | Multidisciplinary graph | `OPENALEX_API_KEY` |
+| `serpapi`, `searchapi` | Google Scholar through a vendor | Paid; `SERPAPI_API_KEY`, `SEARCHAPI_API_KEY` |
+| `scopus` | Elsevier's index | Institutional; `SCOPUS_API_KEY`, optional `SCOPUS_INSTTOKEN` |
+| `wos` | Web of Science Starter | Institutional; `WOS_API_KEY` |
 
-Read the MCP resources `pancite://methodology` and `pancite://providers` for
-machine-accessible guidance. Clients that support the `io.modelcontextprotocol/skills`
-extension also get three skills through `skills/list`: `evidence-policy`, `literature-review`
-and `bibliography-audit`. Each `SKILL.md` ships inside the package under
-`pancite/skill_files/<name>/` and is readable as a `skill://pancite/<name>/SKILL.md` resource,
-and the listing carries its SHA-256 digest and size. `pancite://methodology` serves the
-`evidence-policy` body, and the `literature-review` and `bibliography-audit` prompts embed their
-skill's body, so every surface reads the same text.
+Paid and metered sources are asked only when a call names them or
+`PANCITE_DEFAULT_PROVIDERS` lists them; setting a key is not enough. The paid and institutional
+adapters are tested against recorded responses, not live accounts. Details are in
+[providers](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/providers.md).
 
-File arguments are experimental and follow the draft `io.modelcontextprotocol/files` extension.
-`verify-citation` (one BibTeX entry, RIS record or CSL-JSON item, or text holding an identifier)
-and `enhance-citation` (BibTeX) include an optional `file` argument beside the existing `citation`
-and `bibtex` strings. Files are sent inline as base64 `data`, at most 100,000 bytes each; PanCite
-has no upload storage. Size and any SHA-256 digest are checked before the tool runs. Clients
-without the extension keep using the `citation` and `bibtex` strings.
-
-## What “verified” means
-
-Verification establishes that an identifier exists in retrieved metadata and checks any supplied
-title and year. It does **not** establish that a paper's findings are correct, that every author
-is present, that the paper supports a specific claim, or that no retraction exists. A provider
-outage produces `unavailable`, rather than a claim that the citation is fabricated.
-`verify-citation` reports `match: "identifier"` when only the identifier was checked and
-`match: "metadata"` when a supplied title or year also matched; `claim_support` is always
-`not_checked`.
-
-Exports omit unavailable metadata. Partial author lists generate warnings; BibTeX uses `others`
-where appropriate. Citation counts retain their source, index and observation timestamp and are
-never summed across databases. Counts from different providers are not directly interchangeable.
-Metadata can contain errors or conflicting publication years, and an absent retraction flag is
-not proof that a paper is unretracted.
-
-CSL-JSON is structured bibliographic data. Use a CSL processor or your reference manager to render
-APA, IEEE or a journal's house style. `enhance-citation` supports `default` and `compact` formatting;
-it does not infer keywords, awards, impact factors or missing authors.
+A search query goes to every selected source. Do not put an unpublished idea into one;
+[confidential work](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/data-handling.md) says what leaves the machine.
 
 ## Configuration
 
-PanCite reads its settings from the process environment. Pass the variables through your MCP
-client's `env` block, or copy `.env.example` to a file and name it with `--env-file PATH`. The CLI
-never reads a `.env` file implicitly, so a `.env` in the directory a client launches from is
-ignored. Existing process environment variables take precedence over the named file. Importing the
-Python package does not read `.env` or call external services. `--no-env-file` is the default
-behaviour; it stays accepted so existing launch configurations keep working.
+PanCite reads the process environment: pass variables in your client's `env` block, or name a file
+with `--env-file PATH`. A `.env` in the working directory is never read on its own.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PANCITE_DEFAULT_PROVIDERS` | `crossref,datacite,europe_pmc` | Explicit search source IDs, comma separated |
-| `PANCITE_TIMEOUT` | `12` | Timeout in seconds for each HTTP request |
-| `PANCITE_OPERATION_TIMEOUT` | `40` | Time budget for a provider operation or identifier resolution |
-| `PANCITE_RETRIES` | `1` | Retries for transport failures, HTTP 429 and 5xx responses |
-| `PANCITE_CONCURRENCY` | `6` | Maximum simultaneous outbound requests |
-| `PANCITE_CACHE_TTL` | `300` | In-process response-cache lifetime in seconds; `0` disables it |
-| `PANCITE_CACHE_SIZE` | `256` | Maximum cached responses; `0` disables caching |
+| `PANCITE_CONTACT_EMAIL` | none | Sent to Crossref for higher limits |
+| `UNPAYWALL_EMAIL` | none | Turns on Unpaywall in `find-open-access` |
+| `PANCITE_DEFAULT_PROVIDERS` | `crossref,datacite,europe_pmc` | Sources searched when a call names none |
+| `PANCITE_TIMEOUT` | `12` | Seconds for one HTTP request |
+| `PANCITE_OPERATION_TIMEOUT` | `40` | Seconds for one operation at a source |
+| `PANCITE_CHECK_TIMEOUT` | `100` | Seconds for one `check-bibliography` call; entries not reached are `unavailable` |
+| `PANCITE_RETRIES` | `1` | Retries after a connection failure or a 5xx answer; 429 is retried up to three times |
+| `PANCITE_CONCURRENCY` | `6` | Simultaneous requests |
+| `PANCITE_CACHE_TTL` | `300` | Seconds a response stays in the memory cache; `0` disables it |
+| `PANCITE_CACHE_SIZE` | `256` | Cached responses; `0` disables the cache |
 
-Cached records retain their original retrieval and citation-observation timestamps. The cache is
-bounded and partitions responses by credentials. Responses larger than 8 MB are rejected. Long
-`Retry-After` cooldowns return a provider issue instead of holding the call open. Keys and upstream
-error bodies are excluded from tool errors. Local stderr logging keeps stdout clean for MCP.
+A source that fails twice in a row is left alone for 30 seconds, so an outage does not hold up a
+long bibliography.
 
-See [provider details](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/providers.md) and
-[product direction](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/product-direction.md) for access nuances and boundaries.
-
-## Development and verification
-
-To work from source:
+## Development
 
 ```bash
-git clone https://github.com/panmorphic/pancite.git
-cd pancite
+git clone https://github.com/panmorphic/pancite.git && cd pancite
 uv sync --locked
-uv run ruff check src tests scripts
-uv run ruff format --check src tests scripts
+uv run ruff check src tests scripts && uv run ruff format --check src tests scripts
 uv run mypy src/pancite
 uv run python scripts/prepare_release.py --check
 uv run pytest -q
-uv build
 ```
 
-The automated suite uses synthetic provider fixtures and mock HTTP, plus real local stdio and
-Streamable HTTP processes. It requires no vendor credentials and blocks external network access
-from the test process. Paid and institutional adapters have fixture-based contract coverage;
-live entitlement testing requires an account with access.
-
-An explicit public-API smoke test is available separately:
-
-```bash
-uv run python scripts/smoke_public.py
-```
-
-It ignores account credentials and only contacts Crossref, DataCite, Europe PMC, arXiv and
-anonymous Semantic Scholar. Rate limits and network failures are reported as outcomes.
-
-Clients that declare the official MCP Tasks extension (`io.modelcontextprotocol/tasks`) get a task
-from `batch-citations`, from `search-papers` across more than one provider and from
-`citation-impact` for more than one work, then poll
-`tasks/get` and may stop the work with `tasks/cancel`. A task run has no
-`PANCITE_OPERATION_TIMEOUT` budget and sends no progress notifications. Tasks are kept in server
-memory: they expire an hour after creation, at most 64 exist at once (further calls run
-directly), and a restart loses them. Any client holding a task ID can read or cancel that task.
-Other clients get the result directly, with progress and cancellation. [The roadmap](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/product-direction.md) describes the criteria for adding durable
-tasks, local libraries and further licensed providers.
-
-See [data handling](https://github.com/panmorphic/pancite/blob/v0.5.2/docs/data-handling.md) before configuring optional providers or hosting.
+The tests use recorded responses and local processes and block the network. Two scripts are live
+and use free sources only: `scripts/smoke_public.py` and `scripts/benchmark_check.py`.
+[CONTRIBUTING](https://github.com/panmorphic/pancite/blob/master/CONTRIBUTING.md) has the
+architecture.
 
 ## Citing
 

@@ -1,5 +1,54 @@
 # Changelog
 
+## Unreleased
+
+PanCite now checks every field of a reference, and whole bibliographies at once. Earlier versions
+compared only title and year, so a reference with invented authors, journal or pages was reported
+as `verified`; check bibliographies again that relied on it. Measured on 170 references curated by
+PubMed with one field broken at a time, 1,382 of 1,403 broken references are caught (98.5%), and in
+the others the field is reported as `unknown`. 0.5.2 caught 264 of 627 on the first half of that set.
+
+New:
+
+- `check-bibliography` checks up to 300 references in BibTeX, RIS, CSL-JSON or formatted text. It
+  compares title, authors, year, venue, volume, issue and pages, finds entries without an
+  identifier by title, and reports retracted works, unregistered DOIs, duplicates and unreadable
+  entries, with a source-backed entry for each that differs.
+- `pancite check FILE` does the same from a shell, with exit code 1 when something needs attention.
+- `dblp` as a source: computer science papers without a DOI, such as NeurIPS, ICLR and USENIX.
+- `google_patents` as a source: patents by number, exported as `@patent`.
+- Retraction, correction and expression-of-concern notices from publishers, Retraction Watch and
+  PubMed, in `notices`. Before, a retracted paper was exported without a warning.
+- A DOI no source knows is looked up at doi.org, which tells an unregistered DOI from one of another
+  agency (`registered_elsewhere`).
+- `pancite-panwrite` accepts `operation: "check"` and names errors that a caller can correct.
+- `scripts/benchmark_check.py` measures the check against live PubMed records.
+
+Changed, and able to break a caller:
+
+- `verify-citation`: `differences` is a list of `{field, claimed, source}` instead of sentences.
+  `status` can also be `retracted`, `unsupported` or `unreadable`. `fields` marks each stated field.
+  A reference without an identifier that matches one work by title and authors is now `verified`
+  instead of always `ambiguous`.
+- `search-papers` leaves empty fields out of records unless `detail` is `full`.
+- arXiv identifiers resolve at DataCite first, which has family and given names apart. An arXiv DOI
+  is read as the arXiv identifier.
+
+Fixed in records and exports:
+
+- Titles include the subtitle: "Hermes: a heterogeneous-aware ...", not "Hermes".
+- The year is that of the issue, not of an earlier online date; `online_date` keeps the other, and
+  a check accepts both.
+- A chapter in a book series names its book, not "Lecture Notes in Computer Science".
+- Books export as `@book`, reports and standards as `@techreport`. Editors, ISBN, series, place,
+  edition and software version are included. An RFC lists its editors as authors.
+- `doi` and `url` are no longer escaped in BibTeX, which broke links with an underscore.
+- Team names such as "The pandas development team" are kept whole.
+- DOIs containing `<` and `>` are read completely.
+- Europe PMC preprints and patents are no longer exported as journal articles.
+- Crossref's current limits are respected, a slow source is not asked twice, and a source that
+  fails twice in a row rests for 30 seconds.
+
 ## 0.5.2 — 2026-12-27
 
 - PanCite is now source-available under the Panmorphic License 1.0. Releases up to 0.5.1 stay under Apache-2.0.

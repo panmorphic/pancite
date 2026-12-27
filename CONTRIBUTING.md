@@ -2,7 +2,8 @@
 
 Install development dependencies with `uv sync --locked`. Before submitting changes, run the lint,
 type, test and build commands in the README. Tests must not require network access or account keys.
-Use `scripts/smoke_public.py` separately for explicit public API checks.
+`scripts/smoke_public.py` and `scripts/benchmark_check.py` contact the free public sources. Run the
+benchmark before and after a change in `references.py` or `checking.py`, and report both results.
 
 ## Architecture
 
@@ -11,8 +12,13 @@ Use `scripts/smoke_public.py` separately for explicit public API checks.
 - `providers/` contains source-specific endpoints and normalization.
 - `models.py` defines public records and structured tool outputs.
 - `identifiers.py` parses namespaced identifiers without fetching arbitrary URLs.
-- `service.py` coordinates search, identity checks, source merging and research workflows.
+- `references.py` reads what a reference claims and compares it with a record. Every rule that
+  decides match, differs or unknown is here.
+- `checking.py` finds the work a reference means and gives the verdict, for one or many.
+- `records.py` decides when two records are one work and merges them.
+- `service.py` coordinates search, resolution, exports, graphs and metrics.
 - `citations.py` formats observed metadata without a language model.
+- `check.py` is the `pancite check` command; `panwrite.py` is PanWrite's bridge.
 - `server.py` exposes typed MCP tools, resources and prompts and manages the service lifecycle.
 
 Keep source-specific API behavior in its adapter. Changes to the research service should remain

@@ -3,15 +3,13 @@
 ## The command waits without printing a search result
 
 `pancite` is an MCP stdio server. Your client sends protocol messages to it;
-it is not a search shell. Use `--list-providers` for a local configuration check or
-`pancite-panwrite --check` to test a complete MCP client/server handshake without API calls.
+it is not a search shell. Use `pancite check FILE` to check a bibliography, `--list-providers` for a local
+configuration check, or `pancite-panwrite --check` to test a complete MCP client/server handshake without API calls.
 
 ## The client starts an old release
 
-The prepared code is 0.5.2. Run `uv run pancite --version` inside this checkout.
-Use the README's absolute `uv --directory ... run --locked` configuration until release.
-Avoid unpinned `uvx pancite` when trying unreleased features. Restart the client's
-server connection after changing its command or upgrading the installed package.
+Compare `pancite --version` with the version pinned in the client's configuration, and restart the
+client's server connection after changing it.
 
 ## A client cannot find uv or the companion executable
 
@@ -43,13 +41,22 @@ Use the returned per-provider offset or Europe PMC cursor with the same query an
 limit. PanWrite caps the displayed total and records truncation; use the native tool
 for exhaustive page review.
 
-## A reference is ambiguous, incomplete or mismatched
+## A correct reference is reported as a mismatch
 
-A title-only match remains ambiguous. Supply the DOI or namespaced identifier and
-compare title/year explicitly with `verify-citation`. Missing authors are not inferred;
-an incomplete author list warns and uses `others` in BibTeX where appropriate. Review
-the publisher record before adopting corrections. Verification checks metadata identity,
-not whether a paper supports a manuscript claim.
+Compare `claimed` and `source` in `differences`. Sources do make mistakes, and some differ by
+convention: a proceedings paper later reprinted in a journal, or a chapter cited by its series.
+Open the DOI, trust the work itself, and keep your entry when it is right.
+
+## A real work is not found
+
+The free sources miss many books, theses and reports, and papers of small venues without a DOI.
+Add the DOI if the work has one. `unavailable` is different: a source failed, and the same check
+may succeed later.
+
+## Checking a bibliography is slow
+
+Entries without a DOI need a Crossref title search of several seconds, one at a time. Add the
+missing DOIs, or set `PANCITE_CONTACT_EMAIL`, which raises Crossref's limit.
 
 ## PanWrite reports that the action is unavailable
 
