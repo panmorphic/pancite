@@ -2,6 +2,8 @@
 
 import asyncio
 import logging
+import re
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from difflib import SequenceMatcher
@@ -9,7 +11,7 @@ from functools import partial
 from typing import Any, Literal
 from urllib.parse import quote
 
-from .citations import CitationFormat, bibtex_text, format_citation, parse_bibtex
+from .citations import CitationFormat, bibtex, format_citation
 from .config import Settings
 from .http import HTTP, ProviderError
 from .identifiers import Identifier, normalize_doi, parse_identifier, title_key
@@ -19,7 +21,9 @@ from .models import (
     Author,
     BatchItem,
     BatchResult,
+    BibliographyResult,
     CitationResult,
+    Difference,
     GraphResult,
     ImpactEntry,
     ImpactItem,
@@ -35,6 +39,16 @@ from .models import (
 from .providers import registry
 from .providers.academic import EuropePMC
 from .providers.base import Page, Provider
+from .references import (
+    PREPRINTS,
+    Reference,
+    compare,
+    fold,
+    guess_title,
+    means,
+    read_references,
+    same_title,
+)
 
 logger = logging.getLogger(__name__)
 Progress = Callable[[int, int], Awaitable[None]]
@@ -47,9 +61,7 @@ IMPACT_PROVIDERS = ("semantic_scholar", "openalex")
 def impact_differences(entry: ImpactEntry, paper: Paper) -> list[str]:
     """Where a record disagrees with the supplied title or year (one year of slack for preprints)."""
     differences = []
-    if entry.title and (
-        SequenceMatcher(None, title_key(entry.title), title_key(paper.title)).ratio() < 0.9
-    ):
+    if entry.title and not same_title(entry.title, paper.title):
         differences.append(f"Title differs: supplied {entry.title!r}; source {paper.title!r}.")
     if entry.year is not None and paper.year is not None and abs(entry.year - paper.year) > 1:
         differences.append(f"Year differs: supplied {entry.year}; source {paper.year}.")
@@ -57,11 +69,10 @@ def impact_differences(entry: ImpactEntry, paper: Paper) -> list[str]:
 
 
 def same_work(left: Paper, right: Paper) -> bool:
-    preprints = {"preprint", "posted-content"}
     if (
         left.type != "other"
         and right.type != "other"
-        and (left.type in preprints) != (right.type in preprints)
+        and (left.type in PREPRINTS) != (right.type in PREPRINTS)
     ):
         return False
     # Conflicting persistent identifiers must never collapse just because titles match.
@@ -100,8 +111,15 @@ def merge(left: Paper, right: Paper) -> Paper:
     for field in (
         "year",
         "publication_date",
+        "online_date",
         "venue",
+        "series",
         "publisher",
+        "place",
+        "edition",
+        "version",
+        "isbn",
+        "issn",
         "volume",
         "issue",
         "pages",
@@ -130,6 +148,11 @@ def merge(left: Paper, right: Paper) -> Paper:
     if result.type == "other" and right.type != "other":
         result.type = right.type
         result.field_sources["type"] = right.field_sources.get("type", [])
+    if not result.editors:
+        result.editors = right.editors
+    result.venue_aliases = list(dict.fromkeys(result.venue_aliases + right.venue_aliases))
+    announced = {(n.type, n.identifier) for n in result.notices}
+    result.notices += [n for n in right.notices if (n.type, n.identifier) not in announced]
     if right.is_retracted is not None:
         result.is_retracted = bool(result.is_retracted or right.is_retracted)
     if title_key(left.title) != title_key(right.title):
@@ -215,6 +238,10 @@ def deduplicate(papers: list[Paper]) -> list[Paper]:
 # Set while a call runs as an MCP task: the work has no caller waiting on it, so the per-operation
 # budget is lifted. Each HTTP request keeps its own timeout, and the task's TTL still bounds it.
 task_run: ContextVar[bool] = ContextVar("pancite_task_run", default=False)
+
+
+# Seconds a direct bibliography check may take; MCP hosts commonly give up after two minutes.
+BIBLIOGRAPHY_BUDGET = 100.0
 
 
 class ResearchService:
@@ -407,8 +434,9 @@ class ResearchService:
         elif identifier.kind == "doi":
             selected = [self.providers[name] for name in ("crossref", "datacite", "europe_pmc")]
         elif identifier.kind == "arxiv":
-            # Every arXiv paper has a DataCite DOI, which answers when the arXiv API refuses.
-            selected = [self.providers["arxiv"], self.providers["datacite"]]
+            # arXiv deposits every paper with DataCite, with family and given names apart and no
+            # three-second pacing; its own API answers for the newest papers.
+            selected = [self.providers["datacite"], self.providers["arxiv"]]
         else:
             scholar_default = (
                 "searchapi"
@@ -424,6 +452,7 @@ class ResearchService:
                 "scholar": scholar_default,
                 "scopus": "scopus",
                 "wos": "wos",
+                "patent": "google_patents",
             }
             selected = [self.providers[defaults[identifier.kind]]]
         issues = []
@@ -446,8 +475,10 @@ class ResearchService:
                 issues.append(outcome)
                 continue
             # A lookup endpoint is not enough: verify that its result contains the requested ID.
-            actual = outcome.identifiers.get(lookup.kind)
-            expected = lookup.value
+            actual = outcome.identifiers.get(identifier.kind)
+            expected = identifier.value
+            if identifier.kind == "patent" and re.fullmatch(expected + r"[A-Z]\d?", actual or ""):
+                expected = actual or expected  # The office's kind code was left out.
             if identifier.kind == "semantic_scholar" and expected.lower().startswith("corpusid:"):
                 corpus_id = outcome.identifiers.get("semantic_scholar_corpus")
                 actual = f"CorpusId:{corpus_id}" if corpus_id else None
@@ -477,6 +508,8 @@ class ResearchService:
                 break
         if result is None:
             codes = {i.code for i in issues}
+            if "not_found" in codes and identifier.kind == "doi" and providers is None:
+                await self._explain_missing_doi(identifier.value, codes == {"not_found"})
             if codes and codes <= {"not_found"}:
                 raise ProviderError(
                     "resolve",
@@ -494,6 +527,31 @@ class ResearchService:
         note_missing_abstract(result)
         return Resolution(identifier=identifier.canonical, paper=result, issues=issues)
 
+    async def _explain_missing_doi(self, doi: str, all_answered: bool) -> None:
+        """Ask the DOI system itself: a DOI no source describes is either unregistered or foreign."""
+        try:
+            await self.http.json(
+                "doi.org", f"https://doi.org/api/handles/{quote(doi)}", params={"type": "URL"}
+            )
+        except ProviderError as exc:
+            if exc.issue.code == "not_found":
+                raise ProviderError(
+                    "doi.org",
+                    "not_found",
+                    f"doi:{doi} is not a registered DOI: it has a typing error or never existed "
+                    "(checked at doi.org, crossref, datacite, europe_pmc). "
+                    "Use search-papers with the title to find the work.",
+                ) from None
+            return
+        if not all_answered:
+            return
+        raise ProviderError(
+            "doi.org",
+            "registered_elsewhere",
+            f"doi:{doi} exists, but its agency is neither Crossref nor DataCite, so no source here "
+            f"has its metadata. Open https://doi.org/{doi} to check it.",
+        )
+
     async def citation(
         self, identifier: str, format: CitationFormat = "bibtex", providers: list[str] | None = None
     ) -> CitationResult:
@@ -508,72 +566,268 @@ class ResearchService:
         expected_title: str | None = None,
         expected_year: int | None = None,
         providers: list[str] | None = None,
+        format: str = "text",
     ) -> VerificationResult:
-        identifier = parse_identifier(citation)
-        if citation.lstrip().startswith("@"):
-            database = parse_bibtex(citation)
-            if len(database.entries) != 1:
-                raise ValueError("Verify one BibTeX entry per call.")
-            entry = database.entries[0]
-            identifier = parse_identifier(bibtex_text(entry.get("doi") or entry.get("url") or ""))
-            expected_title = expected_title or bibtex_text(entry.get("title", "")) or None
-            year = entry.get("year", "")
-            expected_year = expected_year or (int(year) if year.isdigit() else None)
-        if identifier:
-            try:
-                resolved = await self.resolve(identifier.canonical, providers)
-            except ProviderError as exc:
-                return VerificationResult(
-                    status="not_found" if exc.issue.code == "not_found" else "unavailable",
-                    identifier=identifier.canonical,
-                    issues=[exc.issue],
-                    explanation="No matching source record could be retrieved. A provider failure is not evidence of a fabricated citation.",
-                )
-            differences = []
-            if expected_title and title_key(expected_title) != title_key(resolved.paper.title):
-                differences.append(
-                    f"Title differs: supplied {expected_title!r}; source {resolved.paper.title!r}."
-                )
-            if expected_year is not None and resolved.paper.year != expected_year:
-                differences.append(
-                    f"Year differs or is unavailable: supplied {expected_year}; source {resolved.paper.year}."
-                )
-            compared = bool(expected_title) or expected_year is not None
-            return VerificationResult(
-                status="mismatch" if differences else "verified",
-                match=None if differences else ("metadata" if compared else "identifier"),
-                identifier=identifier.canonical,
-                paper=resolved.paper,
-                differences=differences,
-                issues=resolved.issues,
-                explanation=(
-                    "verified means the identifier resolved"
-                    + (
-                        " and the supplied title/year match the source record"
-                        if compared
-                        else "; no title or year was supplied to compare"
-                    )
-                    + ". It does NOT mean the paper supports any claim: claim_support is not_checked. "
-                    "Read the abstract or full text before citing it as evidence. The full author list and publication integrity are also unchecked."
-                ),
+        """Check one reference in any readable form, or a bare title."""
+        citation = citation.strip()
+        found = read_references(format, citation)
+        if len(found) != 1 and format == "text" and not citation.startswith("@"):
+            found = read_references(format, " ".join(citation.split()))
+        if len(found) != 1:
+            raise ValueError(
+                f"Verify one reference per call, not {len(found)}; use check-bibliography for more."
             )
-        query = expected_title or citation.strip()
-        try:
-            search = await self.search(query, providers=providers, limit=5)
-        except ValueError as exc:
-            if not str(exc).startswith("All selected providers failed"):
-                raise
-            return VerificationResult(status="unavailable", explanation=str(exc))
-        candidates = sorted(
-            search.papers,
-            key=lambda p: SequenceMatcher(None, title_key(query), title_key(p.title)).ratio(),
-            reverse=True,
-        )[:5]
+        ref = found[0]
+        if ref.problem:
+            raise ValueError(ref.problem)
+        if format == "text" and ref.text is not None:
+            ref.key = None
+            if expected_title or (ref.identifier is None and not re.search(r"\d{4}", ref.text)):
+                # Not a formatted reference but a title, or an identifier with words around it.
+                ref.title, ref.text = expected_title or ref.text, None
+        ref.title = expected_title or ref.title
+        ref.year = expected_year or ref.year
+        return await self.check(ref, providers)
+
+    async def check(self, ref: Reference, providers: list[str] | None = None) -> VerificationResult:
+        """Find the work a reference means and compare every field it states with the record."""
+
+        def result(status: Any, explanation: str, **values: Any) -> VerificationResult:
+            values.setdefault("identifier", ref.identifier)
+            return VerificationResult(status=status, key=ref.key, explanation=explanation, **values)
+
+        if ref.problem:
+            return result("unreadable", ref.problem)
+        wrong: list[Difference] = []
+        issues: list[ProviderIssue] = []
+        if ref.identifier:
+            try:
+                resolved = await self.resolve(ref.identifier, providers)
+            except ProviderError as exc:
+                if exc.issue.code != "not_found":
+                    return result("unavailable", exc.issue.message, issues=[exc.issue])
+                if not ref.title and ref.text is None:
+                    return result("not_found", exc.issue.message, issues=[exc.issue])
+                issues.append(exc.issue)
+                wrong.append(Difference(field="identifier", claimed=ref.identifier, source=None))
+            else:
+                paper = resolved.paper
+                fields, differences = compare(ref, paper)
+                verdict = self._judge(ref, paper, fields, differences)
+                verdict.issues = resolved.issues
+                if fields.get("title") == "differs" and fields.get("authors") != "match":
+                    # The identifier belongs to another work; look for the one that was meant.
+                    found, _, _ = await self._find(ref, providers)
+                    verdict.candidates = [p for p in found if p.id != paper.id][:3]
+                    verdict.correction = None
+                    verdict.explanation = (
+                        f"{ref.identifier} is a different work. "
+                        + ("Compare the candidates." if verdict.candidates else "")
+                    ).strip()
+                return verdict
+        elif ref.bad_identifier:
+            wrong.append(Difference(field="identifier", claimed=ref.bad_identifier, source=None))
+        if not ref.title and ref.text is None:
+            return result("unsupported", "The reference has neither an identifier nor a title.")
+        if ref.web and not wrong:
+            return result("unsupported", "A web page. Open the link to check it.")
+        candidates, asked, failed = await self._find(ref, providers)
+        issues += failed
+        judged = [(self._judge(ref, p, *compare(ref, p)), p) for p in candidates]
+        same = [(v, p) for v, p in judged if v.fields.get("title") == "match"]
+        known = [(v, p) for v, p in same if means(ref, p, v.fields)]
+        if known:
+            # Prefer the record that agrees most, and a published work over its preprint.
+            verdict, paper = min(
+                known, key=lambda vp: (len(vp[0].differences), vp[1].type in PREPRINTS)
+            )
+            verdict.issues = issues
+            if wrong:
+                for difference in wrong:
+                    difference.source = paper.id
+                verdict.differences = wrong + verdict.differences
+                verdict.fields = {"identifier": "differs", **verdict.fields}
+                if verdict.status == "verified":
+                    verdict.status, verdict.match = "mismatch", None
+                verdict.correction = bibtex(paper, ref.key)
+                verdict.explanation = (
+                    f"{wrong[0].claimed} leads to no record; the work itself is {paper.id}."
+                )
+            elif verdict.status == "verified":
+                verdict.explanation = (
+                    f"Found by title as {paper.id}; the reference itself has no identifier. "
+                    + verdict.explanation
+                )
+            return verdict
+        nearest = [p for _, p in same] or candidates[:3]
+        if same:
+            return result(
+                "ambiguous",
+                "Works with this title exist, but "
+                + (
+                    "none by these authors."
+                    if ref.authors or ref.text
+                    else "a title alone does not identify one."
+                )
+                + " Compare the candidates.",
+                candidates=nearest[:5],
+                differences=wrong + same[0][0].differences,
+                issues=issues,
+            )
+        if ref.url and not wrong and not ref.venue and ref.text is None:
+            return result(
+                "unsupported",
+                "A web page or document outside the scholarly sources. Open the link to check it.",
+                issues=issues,
+            )
+        if len(asked) < 2 and providers is None or not asked:
+            return result(
+                "unavailable",
+                "Too few sources answered to say whether this work exists. Try again later.",
+                candidates=nearest,
+                issues=issues,
+            )
+        return result(
+            "not_found",
+            ("The identifier leads to no record, and n" if wrong else "N")
+            + f"o work with this title was found in {', '.join(asked)}. Books, theses, standards and "
+            "reports without a DOI are often missing there; anything else is probably wrong.",
+            candidates=nearest,
+            differences=wrong,
+            issues=issues,
+        )
+
+    @staticmethod
+    def _judge(
+        ref: Reference, paper: Paper, fields: dict[str, Any], differences: list[Difference]
+    ) -> VerificationResult:
+        unknown = [name for name, state in fields.items() if state == "unknown"]
+        matched = [name for name, state in fields.items() if state == "match"]
+        parts = {
+            "Match": matched,
+            "Differ": [d.field for d in differences],
+            "Not in the record or not comparable": unknown,
+        }
+        explanation = (
+            f"{paper.id} exists. "
+            + "".join(f"{label}: {', '.join(names)}. " for label, names in parts.items() if names)
+            + ("" if fields else "Nothing but the identifier was compared. ")
+            + "Whether the work supports a claim is not checked."
+        )
+        if paper.is_retracted:
+            explanation = "RETRACTED. " + explanation
         return VerificationResult(
-            status="ambiguous" if candidates else "not_found",
-            candidates=candidates,
-            issues=search.issues,
-            explanation="Title search produces candidates, not identity proof. Choose an identifier and verify it with the expected title and year.",
+            status="retracted" if paper.is_retracted else "mismatch" if differences else "verified",
+            key=ref.key,
+            match=None if differences else "metadata" if matched else "identifier",
+            identifier=paper.id
+            if ref.identifier is None or "patent" in paper.identifiers
+            else ref.identifier,
+            fields=fields,
+            differences=differences,
+            notices=paper.notices,
+            correction=bibtex(paper, ref.key) if differences else None,
+            paper=paper,
+            explanation=explanation,
+        )
+
+    async def _find(
+        self, ref: Reference, providers: list[str] | None
+    ) -> tuple[list[Paper], list[str], list[ProviderIssue]]:
+        """Records that may be the referenced work, the sources that answered, and the failures.
+
+        Crossref reads a whole reference. The other sources are asked for the title, and only when
+        Crossref has no record that fits: reposts under a famous title are common there.
+        """
+        title = ref.title or guess_title(ref.text or "")
+        lead = ref.authors[0].family or ref.authors[0].name if ref.authors else ""
+        whole = ref.text or " ".join(filter(None, [title, lead, str(ref.year or "")]))
+        if providers is not None:
+            waves = [self.select(providers)]
+        else:
+            others = ["arxiv", "europe_pmc", "datacite"]
+            if self.settings.semantic_scholar_api_key:
+                others.append("semantic_scholar")
+            waves = [[self.providers["crossref"]], [self.providers[name] for name in others]]
+        papers: list[Paper] = []
+        asked: list[str] = []
+        issues: list[ProviderIssue] = []
+        for wave in waves:
+            queries = [
+                whole[:1000] if p.id == "crossref" else p.title_query(title[:500]) for p in wave
+            ]
+            outcomes = await asyncio.gather(
+                *(
+                    self.attempt(p, partial(p.search, query, 5, 0))
+                    for p, query in zip(wave, queries, strict=True)
+                )
+            )
+            for provider, outcome in zip(wave, outcomes, strict=True):
+                if isinstance(outcome, ProviderIssue):
+                    issues.append(outcome)
+                else:
+                    asked.append(provider.id)
+                    papers += outcome.papers
+            judged = ((p, compare(ref, p)[0]) for p in papers)
+            if any(
+                means(ref, p, fields)
+                and "differs" not in (fields.get("authors"), fields.get("year"))
+                for p, fields in judged
+            ):
+                break
+        wanted = fold(title)
+        papers.sort(
+            key=lambda p: SequenceMatcher(None, wanted, fold(p.title)).ratio(), reverse=True
+        )
+        return papers, asked, issues
+
+    async def bibliography(
+        self,
+        references: list[Reference],
+        providers: list[str] | None = None,
+        progress: Progress | None = None,
+    ) -> BibliographyResult:
+        """Check every reference. One that fails is reported in its place, never as a failed run.
+
+        Requests wait their turn at each source, so the budget covers the whole call instead of
+        one operation; a reference it does not reach is unavailable, and a second call finds the
+        others in the cache.
+        """
+        gate = asyncio.Semaphore(8)
+        finished = 0
+        budget = None if task_run.get() else BIBLIOGRAPHY_BUDGET
+        deadline = budget and asyncio.get_running_loop().time() + budget
+        queued = task_run.set(True)
+
+        async def item(ref: Reference) -> VerificationResult:
+            nonlocal finished
+            try:
+                async with asyncio.timeout_at(deadline), gate:
+                    result = await self.check(ref, providers)
+            except TimeoutError:
+                result = VerificationResult(
+                    status="unavailable",
+                    key=ref.key,
+                    explanation="Not reached in the time of this call. Check this entry again.",
+                )
+            except (ValueError, ProviderError) as exc:
+                result = VerificationResult(status="unavailable", key=ref.key, explanation=str(exc))
+            finished += 1
+            if progress:
+                await progress(finished, len(references))
+            return result
+
+        try:
+            items = await asyncio.gather(*map(item, references))
+        finally:
+            task_run.reset(queued)
+        first: dict[str, str] = {}
+        for result in items:
+            if result.paper and result.key:
+                earlier = first.setdefault(result.paper.id, result.key)
+                result.duplicate_of = earlier if earlier != result.key else None
+        return BibliographyResult(
+            items=items, counts=dict(Counter(result.status for result in items))
         )
 
     async def metrics(self, identifier: str, providers: list[str] | None = None) -> MetricsResult:

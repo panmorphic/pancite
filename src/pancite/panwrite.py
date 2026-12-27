@@ -21,23 +21,14 @@ from pydantic import Field, ValidationError, model_validator
 
 from . import __version__
 from .citations import bibtex, warnings
-from .models import ImpactResult, Model, ProvidersResult, SearchResult, Text
+from .models import BibliographyResult, ImpactResult, Model, ProvidersResult, SearchResult, Text
+from .providers import ProviderId as Provider
 
 SCHEMA: Literal["pancite.panwrite/v1"] = "pancite.panwrite/v1"
 MAX_INPUT = 16384
+# A bibliography is the one large request: 300 entries with abstracts fit.
+MAX_CHECK_INPUT = 1_048_576
 MAX_OUTPUT = 2 * 1024 * 1024
-Provider = Literal[
-    "crossref",
-    "datacite",
-    "europe_pmc",
-    "arxiv",
-    "semantic_scholar",
-    "openalex",
-    "serpapi",
-    "searchapi",
-    "scopus",
-    "wos",
-]
 # Forward runtime essentials and declared provider settings only. Do not inherit
 # unrelated host tokens, Python injection options, proxies, or default providers.
 ENVIRONMENT = (
@@ -73,13 +64,15 @@ class ImpactRequestEntry(Model):
 
 class Request(Model):
     schema_version: Literal["pancite.panwrite/v1"] = SCHEMA
-    operation: Literal["search", "providers", "impact"] = "search"
+    operation: Literal["search", "providers", "impact", "check"] = "search"
     query: Annotated[str, Field(min_length=1, max_length=512)] | None = None
     # Omitted: crossref, datacite and europe_pmc for search; semantic_scholar, openalex for impact.
     providers: Annotated[list[Provider], Field(min_length=1, max_length=10)] | None = None
     limit: Annotated[int, Field(strict=True, ge=1, le=25)] = 10
     year: Annotated[int, Field(strict=True, ge=1000, le=2200)] | None = None
-    # Omitted: 20 s, or 90 s for impact, whose Semantic Scholar calls are paced one per second.
+    bibliography: Annotated[Text, Field(min_length=1, max_length=1_000_000)] | None = None
+    # Omitted: 20 s; 90 s for impact, whose Semantic Scholar calls are paced one per second; 180 s
+    # for check, which asks Crossref one title at a time.
     timeout_seconds: Annotated[int, Field(strict=True, ge=1, le=600)] | None = None
     entries: Annotated[list[ImpactRequestEntry], Field(min_length=1, max_length=25)] | None = None
     # full keeps the pre-0.2.5 output; minimal and compact pass through to search-papers.
@@ -92,6 +85,8 @@ class Request(Model):
             raise ValueError("A search query is required")
         if (self.operation == "impact") != (self.entries is not None):
             raise ValueError("entries are required for impact and accepted only there")
+        if (self.operation == "check") != (self.bibliography is not None):
+            raise ValueError("bibliography is required for check and accepted only there")
         if self.operation == "impact" and not set(self.selected) <= set(IMPACT_PROVIDERS):
             raise ValueError("impact supports semantic_scholar and openalex")
         return self
@@ -103,7 +98,7 @@ class Request(Model):
 
     @property
     def timeout(self) -> int:
-        return self.timeout_seconds or (90 if self.operation == "impact" else 20)
+        return self.timeout_seconds or {"impact": 90, "check": 180}.get(self.operation, 20)
 
 
 def server_parameters() -> StdioServerParameters:
@@ -162,6 +157,11 @@ async def execute(request: Request, server: Any = None) -> dict[str, Any]:
                         ],
                         "providers": request.selected,
                     }
+                elif request.operation == "check":
+                    tool = "check-bibliography"
+                    arguments = {"bibliography": request.bibliography}
+                    if request.providers:
+                        arguments["providers"] = request.selected
                 result = await client.call_tool(tool, arguments)
     if result.is_error or result.structured_content is None:
         raise ValueError("MCP tool did not return a successful structured result")
@@ -177,6 +177,14 @@ async def execute(request: Request, server: Any = None) -> dict[str, Any]:
         return {
             "schema_version": SCHEMA,
             "providers": ProvidersResult.model_validate(data).model_dump(),
+            "metadata": metadata,
+        }
+    if request.operation == "check":
+        checked = BibliographyResult.model_validate(data)
+        metadata.update(operation="check", counts=checked.counts, policy=checked.policy)
+        return {
+            "schema_version": SCHEMA,
+            "results": [item.model_dump(exclude={"paper"}) for item in checked.items],
             "metadata": metadata,
         }
     if request.operation == "impact":
@@ -297,10 +305,12 @@ def run() -> None:
         if args.check:
             request = Request(operation="providers")
         else:
-            raw = sys.stdin.buffer.read(MAX_INPUT + 1)
-            if len(raw) > MAX_INPUT:
+            raw = sys.stdin.buffer.read(MAX_CHECK_INPUT + 1)
+            if len(raw) > MAX_CHECK_INPUT:
                 raise ValueError("request too large")
             payload = json.loads(raw)
+            if len(raw) > MAX_INPUT and payload.get("operation") != "check":
+                raise ValueError("request too large")
             request = Request.model_validate(payload)
             if request.operation == "search" and "query" not in payload:
                 raise ValueError("query is required")

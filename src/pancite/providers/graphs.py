@@ -82,7 +82,6 @@ class SemanticScholar(Provider):
             f"{self.root}/search",
             params={"query": query, "limit": limit, "offset": offset, "fields": self.fields},
             headers=self.headers(),
-            interval=1,
         )
         return Page([self.parse(item) for item in data.get("data", [])], integer(data.get("next")))
 
@@ -92,7 +91,6 @@ class SemanticScholar(Provider):
             f"{self.root}/{quote(self.lookup(identifier), safe='')}",
             params={"fields": self.fields},
             headers=self.headers(),
-            interval=1,
         )
         return self.parse(data)
 
@@ -107,7 +105,6 @@ class SemanticScholar(Provider):
                 f"{self.root}/{quote(self.lookup(identifier), safe='')}",
                 params={"fields": fields},
                 headers=self.headers(),
-                interval=1,
             )
         else:
             found = await self.http.json(
@@ -115,7 +112,6 @@ class SemanticScholar(Provider):
                 f"{self.root}/search/match",
                 params={"query": title, "fields": fields},
                 headers=self.headers(),
-                interval=1,
             )
             matches = found.get("data") or []
             if not matches:
@@ -129,7 +125,6 @@ class SemanticScholar(Provider):
             f"{self.root}/{quote(self.lookup(identifier), safe='')}/{direction}",
             params={"fields": self.fields, "limit": limit, "offset": offset},
             headers=self.headers(),
-            interval=1,
         )
         key = "citingPaper" if direction == "citations" else "citedPaper"
         papers = [

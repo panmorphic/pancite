@@ -5,6 +5,11 @@ from dataclasses import dataclass
 from urllib.parse import unquote, urlparse
 
 DOI = re.compile(r"10\.\d{4,9}/[^\s<>\"]+", re.I)
+ARXIV_DOI = re.compile(r"10\.48550/arxiv\.(.+)", re.I)
+# Publication numbers of the offices a reference is likely to name: US10452538B2, EP1000000B1.
+PATENT = re.compile(
+    r"(?:US|EP|WO|CN|JP|KR|DE|GB|FR|CA|AU|IN|TW)(?:D|RE|PP)?\d{5,13}(?:[A-Z]\d?)?", re.I
+)
 ARXIV = re.compile(r"(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?", re.I)
 
 
@@ -48,6 +53,9 @@ def parse_identifier(text: str) -> Identifier | None:
             ("10.", "doi:", "https://doi.org/", "http://doi.org/", "https://dx.doi.org/")
         )
     ):
+        # arXiv's own DOIs name the same record as the arXiv ID.
+        if preprint := ARXIV_DOI.fullmatch(doi):
+            return parse_identifier("arxiv:" + preprint[1])
         return Identifier("doi", doi)
     candidate = re.sub(r"^arxiv:\s*", "", text, flags=re.I)
     if text.startswith(("https://", "http://")):
@@ -61,6 +69,10 @@ def parse_identifier(text: str) -> Identifier | None:
             candidate = url.path.strip("/").removeprefix("articles/")
         elif host in {"openalex.org", "api.openalex.org"}:
             candidate = url.path.strip("/")
+        elif host == "patents.google.com":
+            return parse_patent(url.path.removeprefix("/patent/").split("/")[0])
+    if patent := parse_patent(text):
+        return patent
     if ARXIV.fullmatch(candidate):
         return Identifier("arxiv", re.sub(r"v\d+$", "", candidate, flags=re.I))
     patterns = {
@@ -79,6 +91,34 @@ def parse_identifier(text: str) -> Identifier | None:
             if kind in {"pmcid", "openalex"}:
                 value = value.upper()
             return Identifier(kind, value)
+    return None
+
+
+def parse_patent(text: str, inside: bool = False) -> Identifier | None:
+    """A patent number as offices and authors write it: "U.S. Patent No. 10,452,538 B2"."""
+    if inside:
+        found = re.search(
+            r"(?:\bU\.?\s?S\.?\s+(?:Patent|Pat\.?)[^\d]{0,24}|\b(?:US|EP|WO)\s?)"
+            r"\d[\d,/ ]{4,14}\d(?:\s?[A-Z]\d?\b)?",
+            text,
+        )
+        return parse_patent(found[0]) if found else None
+    text = re.sub(
+        r"^patent:|\b(?:patents?|pat|no|number|application|appl|publication|pub)\b",
+        " ",
+        text.strip(),
+        flags=re.I,
+    )
+    number = re.sub(r"[\s.,/-]", "", text)
+    return Identifier("patent", number.upper()) if PATENT.fullmatch(number) else None
+
+
+def find_identifier(text: str) -> Identifier | None:
+    """An arXiv or PubMed ID named inside prose, such as "arXiv preprint arXiv:1706.03762"."""
+    if found := re.search(rf"\barxiv[:\s/]+(?:abs/|pdf/)?({ARXIV.pattern})", text, re.I):
+        return parse_identifier("arxiv:" + found[1])
+    if found := re.search(r"\bPMID:?\s*(\d+)", text, re.I):
+        return Identifier("pmid", found[1])
     return None
 
 

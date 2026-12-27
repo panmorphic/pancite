@@ -3,9 +3,17 @@
 from typing import Any
 from urllib.parse import quote
 
-from ..identifiers import Identifier
-from ..models import Author, Metric, Paper
+from ..identifiers import ARXIV_DOI, Identifier, normalize_doi, title_key
+from ..models import Author, Metric, Notice, Paper
 from .base import Page, Provider, clean, first, integer
+
+
+def date(value: dict[str, Any] | None) -> str | None:
+    """A Crossref partial date as YYYY, YYYY-MM or YYYY-MM-DD."""
+    parts = first((value or {}).get("date-parts")) or []
+    if not parts or not parts[0]:
+        return None
+    return "-".join(str(p).zfill(4 if i == 0 else 2) for i, p in enumerate(parts))
 
 
 class Crossref(Provider):
@@ -23,43 +31,108 @@ class Crossref(Provider):
             kwargs["mailto"] = self.settings.contact_email
         return kwargs
 
-    def parse(self, data: dict[str, Any]) -> Paper:
-        doi = data.get("DOI", "")
-        date = data.get("published") or data.get("issued") or {}
-        parts = first(date.get("date-parts")) or []
-        authors = [
+    @staticmethod
+    def people(listed: list[dict[str, Any]] | None) -> list[Author]:
+        return [
             Author(
                 name=clean(a.get("name"))
-                or " ".join(filter(None, [a.get("given"), a.get("family")]))
+                or " ".join(filter(None, [clean(a.get("given")), clean(a.get("family"))]))
                 or "[Unnamed author]",
-                given=a.get("given"),
-                family=a.get("family"),
+                given=clean(a.get("given")),
+                family=clean(a.get("family")),
+                suffix=clean(a.get("suffix")),
                 orcid=a.get("ORCID"),
             )
-            for a in data.get("author", [])
+            for a in listed or []
+        ]
+
+    def parse(self, data: dict[str, Any]) -> Paper:
+        doi = data.get("DOI", "")
+        title = clean(first(data.get("title"))) or ""
+        for part in map(clean, data.get("subtitle") or []):
+            # Publishers deposit "Hermes" and its subtitle apart; some repeat it in the title.
+            if part and title and title_key(part) not in title_key(title):
+                title += (" " if title[-1] in ":?!.–—" else ": ") + part
+        # Crossref's published date is the earliest one. References use the year of the issue.
+        issue = data.get("journal-issue") or {}
+        printed = date(data.get("published-print") or issue.get("published-print"))
+        published = (
+            date(data.get("published")) or date(data.get("issued")) or date(data.get("approved"))
+        )
+        dated = printed or published
+        event = data.get("event") or {}
+        containers = [name for name in map(clean, data.get("container-title") or []) if name]
+        # A chapter or paper of a book series names the series first and its own volume last.
+        series = (
+            containers[0]
+            if len(containers) > 1
+            and data.get("type") in {"book-chapter", "proceedings-article", "reference-entry"}
+            else None
+        )
+        institution = clean((first(data.get("institution")) or {}).get("name"))
+        notices = [
+            Notice(
+                type=update.get("type") or "update",
+                identifier=normalize_doi(update.get("DOI")),
+                date=date(update.get("updated")),
+                source="Retraction Watch via Crossref"
+                if update.get("source") == "retraction-watch"
+                else "publisher via Crossref",
+            )
+            for update in data.get("updated-by") or []
+        ]
+        notices += [
+            Notice(
+                type="published_version", identifier=normalize_doi(r.get("id")), source="Crossref"
+            )
+            for r in (data.get("relation") or {}).get("is-preprint-of", [])
         ]
         count = integer(data.get("is-referenced-by-count"))
-        updates = data.get("update-to", [])
         return self.paper(
             doi,
             f"{self.root}/{quote(doi, safe='')}",
             identifiers={"doi": doi},
-            title=first(data.get("title")),
-            authors=authors,
-            year=integer(first(parts)),
-            publication_date="-".join(str(p).zfill(4 if i == 0 else 2) for i, p in enumerate(parts))
-            or None,
-            venue=clean(first(data.get("container-title"))),
+            title=title,
+            authors=self.people(data.get("author")),
+            editors=self.people(data.get("editor")),
+            year=integer((dated or "")[:4]),
+            publication_date=dated,
+            online_date=date(data.get("published-online")),
+            venue=(containers[-1] if series else first(containers)) or institution,
+            series=series,
+            venue_aliases=[
+                name
+                for value in (
+                    series,
+                    first(data.get("short-container-title")),
+                    event.get("acronym"),
+                    event.get("name"),
+                )
+                if (name := clean(value))
+            ],
             publisher=clean(data.get("publisher")),
-            type=data.get("type", "other"),
+            place=clean(data.get("publisher-location")),
+            edition=clean(data.get("edition-number")),
+            isbn=first(data.get("ISBN")),
+            issn=first(data.get("ISSN")),
+            type=data.get("type") or "other",
             volume=data.get("volume"),
             issue=data.get("issue"),
             pages=data.get("page") or data.get("article-number"),
             abstract=clean(data.get("abstract")),
             url=data.get("URL") or f"https://doi.org/{doi}",
+            is_retracted=True
+            if any(n.type in {"retraction", "removal", "withdrawal"} for n in notices)
+            or title.upper().startswith("RETRACTED")
+            else None,
+            notices=notices,
             metrics=[Metric(provider=self.id, count=count)] if count is not None else [],
             warnings=["This record is an update/retraction notice; inspect the publisher record."]
-            if any(u.get("type") == "retraction" for u in updates)
+            if any(
+                u.get("type") == "retraction" and normalize_doi(u.get("DOI")) != normalize_doi(doi)
+                for u in data.get("update-to") or []
+            )
+            and not data.get("updated-by")
             else [],
         )
 
@@ -102,13 +175,15 @@ class DataCite(Provider):
                 ),
                 None,
             )
+            given, family = a.get("givenName"), a.get("familyName")
             authors.append(
                 Author(
-                    name=a.get("name")
-                    or " ".join(filter(None, [a.get("givenName"), a.get("familyName")]))
+                    name=" ".join(filter(None, [given, family]))
+                    or a.get("name")
                     or "[Unnamed author]",
-                    given=a.get("givenName"),
-                    family=a.get("familyName"),
+                    given=given,
+                    # Repositories deposit teams as a person with a family name only.
+                    family=family if given else None,
                     orcid=orcid,
                 )
             )
@@ -116,10 +191,23 @@ class DataCite(Provider):
         publisher = data.get("publisher")
         if isinstance(publisher, dict):
             publisher = publisher.get("name")
+        preprint = ARXIV_DOI.fullmatch(doi)
+        published = {
+            normalize_doi(r.get("relatedIdentifier"))
+            for r in data.get("relatedIdentifiers", [])
+            if preprint
+            and r.get("relationType") == "IsVersionOf"
+            and r.get("relatedIdentifierType") == "DOI"
+        }
         return self.paper(
             doi,
             f"{self.root}/{quote(doi, safe='')}",
-            identifiers={"doi": doi},
+            identifiers={"doi": doi, "arxiv": preprint[1] if preprint else None},
+            notices=[
+                Notice(type="published_version", identifier=found, source="arXiv via DataCite")
+                for found in sorted(filter(None, published))
+            ],
+            version=None if preprint else clean(data.get("version")),
             title=(first(data.get("titles")) or {}).get("title"),
             authors=authors,
             year=integer(data.get("publicationYear")),
@@ -134,7 +222,9 @@ class DataCite(Provider):
                 ),
                 None,
             ),
-            url=data.get("url") or f"https://doi.org/{doi}",
+            url=f"https://arxiv.org/abs/{preprint[1]}"
+            if preprint
+            else data.get("url") or f"https://doi.org/{doi}",
         )
 
     async def search(self, query: str, limit: int, offset: int) -> Page:

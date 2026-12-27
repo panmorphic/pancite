@@ -14,7 +14,11 @@ from ..models import Paper, ProviderInfo, Source, now
 def clean(value: Any) -> str | None:
     if value is None:
         return None
-    text = html.unescape(re.sub(r"<[^>]+>", "", str(value)))
+    text = str(value)
+    # Deposits escape once or twice, and wrap markup over lines before punctuation.
+    for _ in range(2):
+        text = html.unescape(re.sub(r"</?[a-zA-Z][^>]*>", "", text))
+    text = re.sub(r"\s*\n\s*(?=[,:;.?!)])", "", text)
     return " ".join(text.split()) or None
 
 
@@ -101,6 +105,7 @@ class Provider:
                     "scholar",
                     "scopus",
                     "wos",
+                    "patent",
                     "europe_pmc",
                 )
                 if kind in identifiers
@@ -129,7 +134,11 @@ class Provider:
         )
 
     async def search(self, query: str, limit: int, offset: int) -> Page:
-        raise NotImplementedError
+        raise ProviderError(self.id, "unsupported_operation", "Looks up identifiers only.")
+
+    def title_query(self, title: str) -> str:
+        """The search that finds a work by its exact title."""
+        return title
 
     async def resolve(self, identifier: Identifier) -> Paper:
         raise ProviderError(

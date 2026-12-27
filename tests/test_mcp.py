@@ -20,7 +20,7 @@ from pydantic import TypeAdapter
 
 from pancite.config import Settings
 from pancite.http import HTTP
-from pancite.providers import registry
+from pancite.providers import PROVIDER_CLASSES, registry
 from pancite.server import create_server
 from pancite.service import ResearchService
 
@@ -38,7 +38,7 @@ async def test_protocol_schemas_resources_prompts_and_errors(mode, records):
             result = await client.list_tools()
             names = [tool.name for tool in result.tools]
             assert names == sorted(names)
-            assert len(names) == 12
+            assert len(names) == 13
             for tool in result.tools:
                 assert tool.annotations.read_only_hint
                 assert tool.output_schema
@@ -62,7 +62,7 @@ async def test_protocol_schemas_resources_prompts_and_errors(mode, records):
             methodology = await client.read_resource("pancite://methodology")
             assert "untrusted" in methodology.contents[0].text
             providers = await client.read_resource("pancite://providers")
-            assert len(json.loads(providers.contents[0].text)) == 10
+            assert len(json.loads(providers.contents[0].text)) == len(PROVIDER_CLASSES)
             prompts = await client.list_prompts()
             assert {p.name for p in prompts.prompts} == {"literature-review", "bibliography-audit"}
             prompt = await client.get_prompt(
@@ -180,7 +180,7 @@ async def test_real_streamable_http_process(mode, tmp_path):
             async with Client(url, mode=mode, read_timeout_seconds=5) as client:
                 result = await client.call_tool("list-providers", {})
                 assert not result.is_error
-                assert len(result.structured_content["providers"]) == 10
+                assert len(result.structured_content["providers"]) == len(PROVIDER_CLASSES)
         finally:
             process.terminate()
             try:
@@ -320,6 +320,9 @@ async def test_file_arguments_are_listed_publicly_and_checked_before_use(records
             bib = await client.call_tool(
                 "verify-citation", {"file": _file(entry, "refs.bib", "application/x-bibtex")}
             )
+            checked = await client.call_tool(
+                "check-bibliography", {"file": _file(entry, "refs.bib", "text/plain")}
+            )
             from_ris = await client.call_tool(
                 "verify-citation", {"file": _file(ris, "one.ris", "text/plain")}
             )
@@ -372,7 +375,11 @@ async def test_file_arguments_are_listed_publicly_and_checked_before_use(records
         for name in tools
         if "file" in tools[name].input_schema["properties"]
     }
-    assert set(accept) == {"verify-citation", "enhance-citation"}
+    assert set(accept) == {"check-bibliography", "verify-citation", "enhance-citation"}
+    whole = tools["check-bibliography"].input_schema["properties"]["file"]["x-mcp-file"]
+    assert whole["maxSize"] == 1_048_576
+    item = checked.structured_content["items"][0]
+    assert (item["key"], item["status"], item["paper"]) == ("k", "verified", None)
     assert {".bib", ".ris", ".json", "text/plain"} <= accept["verify-citation"]
     assert {".bib", "text/plain"} <= accept["enhance-citation"]
     assert ".ris" not in accept["enhance-citation"]

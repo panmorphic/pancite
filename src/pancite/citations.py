@@ -7,45 +7,78 @@ import unicodedata
 from typing import Any, Literal
 
 import bibtexparser
-from bibtexparser.bparser import BibTexParser
 from bibtexparser.bwriter import BibTexWriter
-from bibtexparser.latexenc import latex_to_unicode
 
-from .models import CitationResult, EnhancementResult, Paper
+from .models import Author, CitationResult, EnhancementResult, Paper
+from .references import parse_bibtex
 
 CitationFormat = Literal["bibtex", "ris", "csl-json"]
+# Source type names, without hyphens or spaces: BibTeX entry, CSL type, RIS type.
+TYPES = {
+    name: kinds
+    for names, kinds in {
+        "journalarticle article": ("article", "article-journal", "JOUR"),
+        "proceedingsarticle conferencepaper paperconference": (
+            "inproceedings",
+            "paper-conference",
+            "CPAPER",
+        ),
+        "book monograph editedbook referencebook": ("book", "book", "BOOK"),
+        "bookchapter booksection bookpart referenceentry": ("incollection", "chapter", "CHAP"),
+        "proceedings conferenceproceeding": ("proceedings", "book", "CONF"),
+        "report reportcomponent standard": ("techreport", "report", "RPRT"),
+        "dissertation": ("phdthesis", "thesis", "THES"),
+        "dataset": ("misc", "dataset", "DATA"),
+        "software": ("misc", "software", "COMP"),
+        "patent": ("patent", "patent", "PAT"),
+    }.items()
+    for name in names.split()
+}
 
 
-def bibtex_text(value: str) -> str:
-    """Decode literal escapes and common LaTeX accents for source comparisons."""
-    value = (
-        value.replace(r"\textbackslash{}", "\\")
-        .replace(r"\textasciitilde{}", "~")
-        .replace(r"\textasciicircum{}", "^")
-    )
-    value = re.sub(r"\\([{}&%_#$])", r"\1", value)
-    return latex_to_unicode(value)
+def kinds(paper: Paper) -> tuple[str, str, str]:
+    return TYPES.get(re.sub(r"[-_ ]", "", paper.type.lower()), ("misc", "article", "GEN"))
 
 
 def warnings(paper: Paper) -> list[str]:
     result = list(paper.warnings)
-    if not paper.authors:
+    if not paper.authors and paper.editors:
+        result.append("The source lists editors and no authors.")
+    elif not paper.authors:
         result.append("The source did not supply authors; none were invented.")
     elif not paper.authors_complete:
         result.append("The source author list may be incomplete; verify it before publication.")
     if paper.year is None:
         result.append("The source did not supply a publication year.")
+    result += [
+        notice.type.replace("_", " ").capitalize()
+        + (f" {notice.identifier}" if notice.identifier else "")
+        + (f", {notice.date}" if notice.date else "")
+        + f" (reported by {notice.source})."
+        for notice in paper.notices
+    ]
     if paper.is_retracted:
-        result.append("A provider marks this work as retracted; inspect the publisher's notice.")
+        result.insert(
+            0, "RETRACTED: a source marks this work as retracted; do not cite it as valid."
+        )
     return list(dict.fromkeys(result))
 
 
+def names(people: list[Author]) -> str:
+    """BibTeX name list. A name without a known family part is braced, never split by guess."""
+    listed = []
+    for person in people:
+        family = tex(person.family or person.name)
+        if not person.family or not person.given or re.search(r",|\sand\s", family):
+            family = "{" + family + "}"
+        parts = [family, tex(person.suffix or ""), tex(person.given or "")]
+        listed.append(", ".join(filter(None, parts)))
+    return " and ".join(listed)
+
+
 def citation_key(paper: Paper) -> str:
-    author = (
-        (paper.authors[0].family or paper.authors[0].name.split()[-1])
-        if paper.authors and paper.authors[0].name.split()
-        else "anon"
-    )
+    lead = next(iter(paper.authors or paper.editors), None)
+    author = (lead.family or lead.name.split()[-1]) if lead and lead.name.split() else "anon"
     word = paper.title.split()[0] if paper.title.split() else "work"
     raw = f"{author}{paper.year or 'nd'}{word}"
     key = re.sub(
@@ -70,88 +103,82 @@ def tex(value: str) -> str:
     return "".join(escapes.get(c, c) for c in " ".join(value.split()))
 
 
-def bibtex(paper: Paper) -> str:
-    entry_type = {
-        "journal-article": "article",
-        "article": "article",
-        "journalarticle": "article",
-        "proceedings-article": "inproceedings",
-        "paper-conference": "inproceedings",
-        "book": "book",
-        "book-chapter": "incollection",
-        "dissertation": "phdthesis",
-    }.get(paper.type, "misc")
+def bibtex(paper: Paper, key: str | None = None) -> str:
+    entry_type = kinds(paper)[0]
     fields: dict[str, str] = {"title": "{" + tex(paper.title) + "}"}
     if paper.authors:
-        names = []
-        for author in paper.authors:
-            if author.family:
-                names.append(
-                    tex(author.family) + (", " + tex(author.given) if author.given else "")
-                )
-            else:
-                # A display name is not sufficient evidence to infer given/family names.
-                names.append("{" + tex(author.name) + "}")
-        if not paper.authors_complete:
-            names.append("others")
-        fields["author"] = " and ".join(names)
+        fields["author"] = names(paper.authors) + ("" if paper.authors_complete else " and others")
+    if paper.editors:
+        # Styles print editors for books only; an RFC names its editors where a paper has authors.
+        whole = entry_type in {"book", "incollection", "inproceedings", "proceedings"}
+        fields["editor" if whole or paper.authors else "author"] = names(paper.editors)
     if paper.year is not None:
         fields["year"] = str(paper.year)
-    if paper.venue:
-        key = (
-            "journal"
-            if entry_type == "article"
-            else "booktitle"
-            if entry_type in {"inproceedings", "incollection"}
-            else "howpublished"
-        )
-        fields[key] = tex(paper.venue)
-    for key, value in {
-        "publisher": paper.publisher,
+    venue = {"article": "journal", "inproceedings": "booktitle", "incollection": "booktitle"}
+    publisher = {"techreport": "institution", "phdthesis": "school", "patent": "holder"}
+    series = {"book": "series", "proceedings": "series", "techreport": "series"}
+    for name, value in {
+        venue.get(entry_type) or series.get(entry_type, "howpublished"): paper.venue,
+        publisher.get(entry_type, "publisher"): paper.publisher,
+        "series": paper.series,
+        "address": paper.place,
+        "edition": paper.edition if paper.edition != "1" else None,
         "volume": paper.volume,
-        "number": paper.issue,
-        "pages": paper.pages,
-        "doi": paper.identifiers.get("doi"),
-        "url": paper.url,
+        "number": paper.identifiers.get("patent") or paper.issue,
+        "pages": re.sub(r"(?<=\w)-(?=\w)", "--", paper.pages or ""),
+        "version": paper.version,
+        "isbn": paper.isbn,
     }.items():
         if value:
-            fields[key] = tex(value)
+            fields.setdefault(name, tex(value))
+    if paper.is_retracted and "retracted" not in paper.title.lower():
+        fields["note"] = "Retracted"
+    if paper.type == "standard":
+        fields["type"] = "Standard"
     if arxiv := paper.identifiers.get("arxiv"):
         fields.update(eprint=arxiv, archivePrefix="arXiv")
-    body = ",\n".join(f"  {key} = {{{value}}}" for key, value in fields.items())
-    return f"@{entry_type}{{{citation_key(paper)},\n{body}\n}}"
+    # Styles print these verbatim or hand them to \\url, so an escape would break the link.
+    for name, value in {"doi": paper.identifiers.get("doi"), "url": paper.url}.items():
+        if value:
+            fields[name] = re.sub(
+                r"[{}\\\s]", lambda c: "".join(f"%{b:02X}" for b in c[0].encode()), value
+            )
+    body = ",\n".join(f"  {name} = {{{value}}}" for name, value in fields.items())
+    return f"@{entry_type}{{{key or citation_key(paper)},\n{body}\n}}"
 
 
 def csl(paper: Paper) -> dict[str, Any]:
-    entry_type = {
-        "journal-article": "article-journal",
-        "journalarticle": "article-journal",
-        "article": "article-journal",
-        "proceedings-article": "paper-conference",
-        "book": "book",
-        "book-chapter": "chapter",
-        "dataset": "dataset",
-        "software": "software",
-        "dissertation": "thesis",
-    }.get(paper.type, "article")
-    result: dict[str, Any] = {"id": citation_key(paper), "type": entry_type, "title": paper.title}
-    if paper.authors:
-        result["author"] = [
-            (
-                {"family": a.family, **({"given": a.given} if a.given else {})}
-                if a.family
+    result: dict[str, Any] = {
+        "id": citation_key(paper),
+        "type": kinds(paper)[1],
+        "title": paper.title,
+    }
+    for role, people in (("author", paper.authors), ("editor", paper.editors)):
+        if people:
+            result[role] = [
+                {k: v for k in ("family", "given", "suffix") if (v := getattr(a, k))}
+                if a.family and a.given
                 else {"literal": a.name}
-            )
-            for a in paper.authors
-        ]
+                for a in people
+            ]
     if paper.year:
-        result["issued"] = {"date-parts": [[paper.year]]}
+        date = [int(part) for part in (paper.publication_date or "").split("-") if part.isdigit()]
+        result["issued"] = {"date-parts": [date if date[:1] == [paper.year] else [paper.year]]}
     for key, value in {
         "container-title": paper.venue,
         "publisher": paper.publisher,
+        "collection-title": paper.series,
+        "publisher-place": paper.place,
+        "edition": paper.edition,
+        "version": paper.version,
         "volume": paper.volume,
         "issue": paper.issue,
         "page": paper.pages,
+        "number": paper.identifiers.get("patent"),
+        "ISBN": paper.isbn,
+        "ISSN": paper.issn,
+        "PMID": paper.identifiers.get("pmid"),
+        "PMCID": paper.identifiers.get("pmcid"),
         "DOI": paper.identifiers.get("doi"),
         "URL": paper.url,
         "abstract": paper.abstract,
@@ -162,30 +189,28 @@ def csl(paper: Paper) -> dict[str, Any]:
 
 
 def ris(paper: Paper) -> str:
-    kind = {
-        "journal-article": "JOUR",
-        "article": "JOUR",
-        "journalarticle": "JOUR",
-        "proceedings-article": "CPAPER",
-        "book": "BOOK",
-        "book-chapter": "CHAP",
-        "dataset": "DATA",
-        "software": "COMP",
-        "dissertation": "THES",
-    }.get(paper.type, "GEN")
+    kind = kinds(paper)[2]
     fields = [("TY", kind), ("ID", citation_key(paper)), ("TI", paper.title)]
-    fields += [
-        ("AU", f"{a.family}, {a.given}" if a.family and a.given else a.name) for a in paper.authors
-    ]
-    fields += [("PY", str(paper.year))] if paper.year else []
+    for tag, people in (("AU", paper.authors), ("ED", paper.editors)):
+        fields += [
+            (tag, ", ".join(filter(None, [a.family, a.given, a.suffix])) if a.family else a.name)
+            for a in people
+        ]
+    first, _, last = (paper.pages or "").partition("-")
     fields += [
         (key, value)
         for key, value in {
-            "JO": paper.venue,
+            "PY": str(paper.year or ""),
+            "JO" if kind == "JOUR" else "T2": paper.venue,
             "PB": paper.publisher,
+            "T3": paper.series,
+            "CY": paper.place,
+            "ET": paper.edition or paper.version,
             "VL": paper.volume,
-            "IS": paper.issue,
-            "SP": paper.pages,
+            "IS": paper.identifiers.get("patent") or paper.issue,
+            "SP": first,
+            "EP": last,
+            "SN": paper.isbn or paper.issn,
             "DO": paper.identifiers.get("doi"),
             "UR": paper.url,
             "AB": paper.abstract,
@@ -208,80 +233,6 @@ def format_citation(paper: Paper, format: CitationFormat = "bibtex") -> Citation
     else:
         raise ValueError("format must be bibtex, ris, or csl-json.")
     return CitationResult(format=format, citation=citation, paper=paper, warnings=warnings(paper))
-
-
-def parse_bibtex(text: str) -> Any:
-    if len(text) > 100_000:
-        raise ValueError("BibTeX input exceeds 100,000 characters.")
-    parser = BibTexParser(common_strings=True)
-    parser.ignore_nonstandard_types = False
-    try:
-        database = bibtexparser.loads(text, parser=parser)
-    except Exception:
-        raise ValueError("Invalid BibTeX. Check braces, quotes, and string definitions.") from None
-    if not database.entries or database.comments:
-        raise ValueError("Expected complete BibTeX entries without unparsed text.")
-    keys = [entry["ID"] for entry in database.entries]
-    if len(set(keys)) != len(keys):
-        raise ValueError("Duplicate BibTeX citation keys; assign unique keys before normalizing.")
-    return database
-
-
-def read_reference(format: str, text: str) -> tuple[str, str | None, int | None]:
-    """One reference from a file, as (citation, expected title, expected year) for verification.
-
-    BibTeX and plain text pass through unchanged. An RIS or CSL-JSON file must hold one record;
-    its DOI is the citation when present, else its title, which yields candidates only.
-    """
-    if format in {"bibtex", "text"}:
-        if not text.strip():
-            raise ValueError("The file is empty.")
-        return text.strip(), None, None
-    if format == "ris":
-        records = [line for line in text.splitlines() if re.match(r"TY  -", line)]
-        if len(records) != 1:
-            raise ValueError(f"Verify one RIS record per call; the file has {len(records)}.")
-        tags: dict[str, str] = {}
-        for line in text.splitlines():
-            if found := re.match(r"([A-Z][A-Z0-9])  -(?: (.*))?$", line.rstrip()):
-                if value := (found[2] or "").strip():
-                    tags.setdefault(found[1], value)
-        doi, title = tags.get("DO"), tags.get("TI") or tags.get("T1")
-        dated = re.match(r"\d{4}", tags.get("PY") or tags.get("Y1") or tags.get("DA") or "")
-        year = int(dated[0]) if dated else None
-    elif format == "csl-json":
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError:
-            raise ValueError("The file is not valid JSON.") from None
-        items = data if isinstance(data, list) else [data]
-        if len(items) != 1 or not isinstance(items[0], dict):
-            raise ValueError(f"Verify one CSL-JSON item per call; the file has {len(items)}.")
-        item = items[0]
-        doi, title = item.get("DOI"), item.get("title")
-        issued = item.get("issued")
-        parts = issued.get("date-parts") if isinstance(issued, dict) else None
-        first = (
-            parts[0][0]
-            if isinstance(parts, list) and parts and isinstance(parts[0], list) and parts[0]
-            else None
-        )
-        year = (
-            int(first)
-            if isinstance(first, int | str)
-            and not isinstance(first, bool)
-            and re.fullmatch(r"\d{4}", str(first))
-            else None
-        )
-        doi = doi.strip() if isinstance(doi, str) else None
-        title = title.strip() if isinstance(title, str) else None
-    else:
-        raise ValueError(f"Unsupported file format: {format}.")
-    if doi:
-        return doi, title or None, year
-    if title:
-        return title, None, None
-    raise ValueError("The record has neither a DOI nor a title to verify.")
 
 
 def enhance(text: str, template: str = "default") -> EnhancementResult:

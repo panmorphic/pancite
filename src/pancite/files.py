@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 FILES_EXTENSION = "io.modelcontextprotocol/files"
 KEYWORD = "x-mcp-file"
 MAX_INLINE_BYTES = 1_048_576
-# Each file is at most the 100,000 characters a string argument may carry.
+# One reference is small; a whole bibliography may use all that a call can carry inline.
 MAX_FILE_BYTES = 100_000
 
 # Accepted extensions and media types, and the citation format each one carries.
@@ -55,12 +55,14 @@ class FileInput(BaseModel):
     data: str | None = None
 
 
-def file_schema(description: str, accept: tuple[str, ...]) -> dict[str, Any]:
+def file_schema(
+    description: str, accept: tuple[str, ...], limit: int = MAX_FILE_BYTES
+) -> dict[str, Any]:
     """The FileInput object schema carrying the x-mcp-file marker, as the spec shows it."""
     return {
         "type": "object",
         "description": description,
-        KEYWORD: {"accept": list(accept), "maxSize": MAX_FILE_BYTES},
+        KEYWORD: {"accept": list(accept), "maxSize": limit},
         "properties": {
             "id": {"type": "string", "minLength": 1, "maxLength": 128},
             "name": {"type": "string"},
@@ -94,22 +96,22 @@ def kind(file: FileInput, accept: tuple[str, ...]) -> str:
     )
 
 
-def read(file: FileInput, accept: tuple[str, ...]) -> tuple[str, str]:
+def read(file: FileInput, accept: tuple[str, ...], limit: int = MAX_FILE_BYTES) -> tuple[str, str]:
     """Check a file argument and return (format, UTF-8 text). Raises FileRejected."""
     label = repr(file.name or file.id)
     matched = kind(file, accept)
-    if file.size > MAX_FILE_BYTES:
-        raise FileRejected(f"File {label} is {file.size} bytes; the limit is {MAX_FILE_BYTES}.")
+    if file.size > limit:
+        raise FileRejected(f"File {label} is {file.size} bytes; the limit is {limit}.")
     if "data" in file.model_fields_set and file.data is None:
         raise FileRejected(f"File {label} has null data, which is not valid base64.")
     if file.data is None and file.size > 0:
         raise FileRejected(
             f"File {label} has no data. PanCite has no upload storage: send the file inline as "
-            f"base64 data, at most {MAX_FILE_BYTES} bytes."
+            f"base64 data, at most {limit} bytes."
         )
     encoded = file.data or ""
-    if len(encoded) > (MAX_FILE_BYTES + 2) // 3 * 4:
-        raise FileRejected(f"File {label} is over the {MAX_FILE_BYTES}-byte limit.")
+    if len(encoded) > (limit + 2) // 3 * 4:
+        raise FileRejected(f"File {label} is over the {limit}-byte limit.")
     try:
         content = base64.b64decode(encoded, validate=True)
     except (binascii.Error, ValueError):

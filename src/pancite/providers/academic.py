@@ -7,8 +7,8 @@ from urllib.parse import quote
 from defusedxml.ElementTree import fromstring
 
 from ..http import ProviderError
-from ..identifiers import Identifier, parse_identifier
-from ..models import AccessLocation, Author, Metric, Paper
+from ..identifiers import Identifier, normalize_doi, parse_identifier
+from ..models import AccessLocation, Author, Metric, Notice, Paper
 from .base import Page, Provider, clean, integer
 
 
@@ -42,6 +42,19 @@ class EuropePMC(Provider):
                 if n.strip()
             ]
         count = integer(data.get("citedByCount"))
+        kinds = {k.lower() for k in (data.get("pubTypeList") or {}).get("pubType", [])}
+        notices = []
+        for comment in (data.get("commentCorrectionList") or {}).get("commentCorrection", []):
+            kind = re.sub(r"\s+in$", "", comment.get("type", "").lower())
+            if kind in {"retraction", "expression of concern", "erratum"}:
+                notices.append(
+                    Notice(
+                        type=kind.replace(" ", "_"),
+                        identifier=normalize_doi(comment.get("reference")),
+                        source="PubMed via Europe PMC",
+                    )
+                )
+        title = clean(data.get("title")) or ""
         access = []
         for loc in (data.get("fullTextUrlList") or {}).get("fullTextUrl", []):
             if loc.get("url"):
@@ -70,20 +83,29 @@ class EuropePMC(Provider):
                 "pmcid": data.get("pmcid"),
                 "europe_pmc": f"{source}:{record_id}",
             },
-            title=data.get("title"),
+            # PubMed ends every title with a full stop that is not part of it.
+            title=title[:-1] if source == "MED" and re.search(r"[^.]\.$", title) else title,
             authors=authors,
             authors_complete=bool(data.get("authorList")),
             year=integer(data.get("pubYear")),
             publication_date=data.get("firstPublicationDate"),
             venue=clean((journal.get("journal") or {}).get("title") or data.get("journalTitle")),
+            venue_aliases=[
+                name
+                for key in ("medlineAbbreviation", "isoabbreviation")
+                if (name := clean((journal.get("journal") or {}).get(key)))
+            ],
+            issn=(journal.get("journal") or {}).get("issn"),
             volume=journal.get("volume"),
             issue=journal.get("issue"),
             pages=data.get("pageInfo"),
-            type="journal-article",
+            type={"PPR": "preprint", "PAT": "patent"}.get(source)
+            or ("book-chapter" if "bookOrReportDetails" in data else "journal-article"),
             abstract=clean(data.get("abstractText")),
             url=f"https://europepmc.org/article/{source}/{record_id}",
             metrics=[Metric(provider=self.id, count=count)] if count is not None else [],
-            is_retracted=True if data.get("isRetracted") == "Y" else None,
+            is_retracted=True if "retracted publication" in kinds else None,
+            notices=notices,
             access=access,
         )
 
@@ -95,6 +117,9 @@ class EuropePMC(Provider):
                 "Europe PMC search uses cursors. Pass its next_cursors token as cursor with this provider selected alone.",
             )
         return await self.search_cursor(query, limit, "*")
+
+    def title_query(self, title: str) -> str:
+        return 'TITLE:"' + title.replace('"', " ") + '"'
 
     async def search_cursor(self, query: str, limit: int, cursor: str) -> Page:
         data = await self.http.json(
@@ -177,6 +202,9 @@ class Arxiv(Provider):
     root = "https://export.arxiv.org/api/query"
     ns = {"a": "http://www.w3.org/2005/Atom", "ar": "http://arxiv.org/schemas/atom"}
 
+    def title_query(self, title: str) -> str:
+        return 'ti:"' + " ".join(re.findall(r"\w+", title)) + '"'
+
     def parse_feed(self, data: bytes) -> list[Paper]:
         root = fromstring(data)
         papers = []
@@ -191,6 +219,17 @@ class Arxiv(Provider):
                 continue
             arxiv_id = parsed.value
             published = entry.findtext("a:published", "", self.ns)[:10]
+            journal_doi = entry.findtext("ar:doi", None, self.ns)
+            withdrawn = "withdrawn" in (entry.findtext("ar:comment", "", self.ns)).lower()
+            notices = [Notice(type="withdrawal", source="arXiv")] if withdrawn else []
+            if journal_doi:
+                notices.append(
+                    Notice(
+                        type="published_version",
+                        identifier=normalize_doi(journal_doi),
+                        source="arXiv",
+                    )
+                )
             authors = [
                 Author(name=a.findtext("a:name", "[Unnamed author]", self.ns))
                 for a in entry.findall("a:author", self.ns)
@@ -199,7 +238,9 @@ class Arxiv(Provider):
                 self.paper(
                     arxiv_id,
                     f"https://arxiv.org/abs/{arxiv_id}",
-                    identifiers={"arxiv": arxiv_id, "doi": entry.findtext("ar:doi", None, self.ns)},
+                    identifiers={"arxiv": arxiv_id, "doi": journal_doi},
+                    notices=notices,
+                    is_retracted=True if withdrawn else None,
                     title=entry.findtext("a:title", "", self.ns),
                     authors=authors,
                     year=integer(published[:4]),
@@ -232,14 +273,13 @@ class Arxiv(Provider):
                 "max_results": limit,
                 "sortBy": "relevance",
             },
-            interval=3,
         )
         papers = self.parse_feed(data)
         return Page(papers, offset + limit if len(papers) == limit else None)
 
     async def resolve(self, identifier: Identifier) -> Paper:
         data = await self.http.get(
-            self.id, self.root, params={"id_list": identifier.value, "max_results": 1}, interval=3
+            self.id, self.root, params={"id_list": identifier.value, "max_results": 1}
         )
         papers = self.parse_feed(data)
         if not papers:

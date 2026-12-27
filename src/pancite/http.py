@@ -6,14 +6,29 @@ import hashlib
 import json
 import time
 from collections import OrderedDict
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx2 as httpx
 
+from . import __version__
 from .config import Settings
 from .models import ProviderIssue, now
+
+# Published limits: seconds between request starts, and requests in flight. Crossref answers 429
+# to a second simultaneous anonymous request, counts searches apart from single records, and
+# raises every limit for callers that give a contact email.
+LIMITS = {
+    "crossref": (0.2, 1),
+    "crossref search": (1.0, 1),
+    "crossref polite": (0.1, 3),
+    "crossref search polite": (0.34, 3),
+    "arxiv": (3.0, 1),
+    "semantic_scholar": (1.0, 1),
+}
 
 
 @functools.cache
@@ -49,7 +64,9 @@ class HTTP:
                 verify=tls,
                 timeout=settings.timeout,
                 follow_redirects=False,
-                headers={"User-Agent": "PanCite/0.2 (+https://github.com/panmorphic/pancite)"},
+                headers={
+                    "User-Agent": f"PanCite/{__version__} (+https://github.com/panmorphic/pancite)"
+                },
                 limits=httpx.Limits(
                     max_connections=settings.concurrency, max_keepalive_connections=10
                 ),
@@ -57,6 +74,7 @@ class HTTP:
         self.client = client
         self._semaphore = asyncio.Semaphore(settings.concurrency)
         self._locks: dict[str, asyncio.Lock] = {}
+        self._flights: dict[str, asyncio.Semaphore] = {}
         self._next: dict[str, float] = {}
         self._cache: OrderedDict[str, tuple[float, bytes, str]] = OrderedDict()
         self.retrieved_at: dict[str, str] = {}
@@ -65,12 +83,14 @@ class HTTP:
         if self._owned:
             await self.client.aclose()
 
-    async def _pace(self, provider: str, interval: float) -> None:
-        async with self._locks.setdefault(provider, asyncio.Lock()):
-            delay = self._next.get(provider, 0) - time.monotonic()
+    @asynccontextmanager
+    async def _paced(self, lane: str, interval: float) -> AsyncIterator[None]:
+        async with self._locks.setdefault(lane, asyncio.Lock()):
+            delay = self._next.get(lane, 0) - time.monotonic()
             if delay > 0:
                 await asyncio.sleep(delay)
-            self._next[provider] = time.monotonic() + interval
+            self._next[lane] = time.monotonic() + interval
+        yield
 
     @staticmethod
     def _retry_delay(value: str | None, attempt: int) -> float:
@@ -92,8 +112,13 @@ class HTTP:
         url: str,
         params: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
-        interval: float = 0.1,
     ) -> bytes:
+        lane = provider
+        if provider == "crossref":
+            lane += " search" if params and "rows" in params else ""
+            lane += " polite" if self.settings.contact_email else ""
+        interval, flights = LIMITS.get(lane, (0.1, self.settings.concurrency))
+        flight = self._flights.setdefault(lane, asyncio.Semaphore(flights))
         key = hashlib.sha256(
             json.dumps([url, params, headers], sort_keys=True).encode()
         ).hexdigest()
@@ -105,9 +130,10 @@ class HTTP:
         if cached:
             del self._cache[key]
         for attempt in range(self.settings.retries + 1):
-            await self._pace(provider, interval)
             try:
                 async with (
+                    flight,
+                    self._paced(lane, interval),
                     self._semaphore,
                     self.client.stream(
                         "GET", url, params=params, headers=headers, timeout=self.settings.timeout
@@ -118,8 +144,8 @@ class HTTP:
                         delay = self._retry_delay(response.headers.get("Retry-After"), attempt)
                         # Long provider cooldowns should not occupy an MCP request.
                         if attempt < self.settings.retries and delay <= 5:
-                            self._next[provider] = max(
-                                self._next.get(provider, 0), time.monotonic() + delay
+                            self._next[lane] = max(
+                                self._next.get(lane, 0), time.monotonic() + delay
                             )
                             continue
                         raise ProviderError(
@@ -155,8 +181,9 @@ class HTTP:
                             )
                         chunks.append(chunk)
                     data = b"".join(chunks)
-            except httpx.TransportError:
-                if attempt < self.settings.retries:
+            except httpx.TransportError as exc:
+                # A source that was too slow once is too slow twice; retry only broken connections.
+                if attempt < self.settings.retries and not isinstance(exc, httpx.ReadTimeout):
                     continue
                 raise ProviderError(
                     provider,

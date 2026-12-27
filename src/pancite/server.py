@@ -6,6 +6,7 @@ import copy
 import functools
 import json
 import logging
+import sys
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from importlib.resources import files
@@ -32,11 +33,12 @@ from mcp.types import (
 from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, model_validator
 
 from . import __version__
-from .citations import CitationFormat, enhance, read_reference
+from .citations import CitationFormat, enhance
 from .config import Settings
 from .files import (
     FORMATS,
     KEYWORD,
+    MAX_INLINE_BYTES,
     FileInput,
     FilesExtension,
     file_schema,
@@ -46,6 +48,7 @@ from .http import HTTP, ProviderError
 from .models import (
     AccessResult,
     BatchResult,
+    BibliographyResult,
     CitationResult,
     EnhancementResult,
     GraphResult,
@@ -57,7 +60,9 @@ from .models import (
     SearchResult,
     VerificationResult,
 )
-from .service import ResearchService, task_run
+from .providers import ProviderId
+from .references import read_references
+from .service import ResearchService, minimal, task_run
 from .skills import Skill, SkillsExtension
 from .tasks import TasksExtension
 
@@ -65,26 +70,13 @@ Query = Annotated[str, Field(min_length=1, max_length=2000)]
 Limit = Annotated[int, Field(ge=1, le=50)]
 Offset = Annotated[int, Field(ge=0, le=10000)]
 Year = Annotated[int, Field(ge=1000, le=2200)]
-# The provider registry's IDs, in its order; a test keeps the two in step.
-ProviderId = Literal[
-    "crossref",
-    "datacite",
-    "europe_pmc",
-    "arxiv",
-    "semantic_scholar",
-    "openalex",
-    "serpapi",
-    "searchapi",
-    "scopus",
-    "wos",
-]
 GraphProvider = Literal["semantic_scholar", "europe_pmc", "openalex", "serpapi", "searchapi"]
 ImpactProvider = Literal["semantic_scholar", "openalex"]
 Providers = Annotated[
     list[ProviderId] | None,
     Field(
         min_length=1,
-        max_length=10,
+        max_length=11,
         description="Sources to query, by list-providers ID. Omit to use the configured defaults "
         "(crossref, datacite and europe_pmc unless PANCITE_DEFAULT_PROVIDERS says otherwise). "
         "Commercial and metered sources run only when named here or in the defaults.",
@@ -94,7 +86,7 @@ Identifier = Annotated[
     Query,
     Field(
         description="DOI (10.…, doi:… or a doi.org URL), arXiv ID, pmid:…, PMC…, OpenAlex W…, "
-        "s2:…, scholar:…, scopus:…, wos:… or europe_pmc:SRC:ID."
+        "s2:…, scholar:…, scopus:…, wos:…, patent:US10452538B2 or europe_pmc:SRC:ID."
     ),
 ]
 Format = Annotated[
@@ -116,6 +108,18 @@ ReferenceFile = Annotated[
             "inline as base64 data. BibTeX with one entry, RIS or CSL-JSON with one record, or "
             "text with a DOI or ID. Provide exactly one of citation or file.",
             REFERENCE_ACCEPT,
+        )
+    ),
+]
+BibliographyFile = Annotated[
+    FileInput | None,
+    WithJsonSchema(
+        file_schema(
+            "Experimental (io.modelcontextprotocol/files): the bibliography file itself, sent "
+            "inline as base64 data: .bib, .ris, CSL-JSON or text. Prefer it to retyping the file. "
+            "Provide exactly one of bibliography or file.",
+            REFERENCE_ACCEPT,
+            MAX_INLINE_BYTES,
         )
     ),
 ]
@@ -274,7 +278,7 @@ def create_server(
     configuration = settings or (service.settings if service else Settings.from_env())
 
     def runs_as_task(name: str, arguments: Mapping[str, Any]) -> bool:
-        if name == "batch-citations":
+        if name in {"batch-citations", "check-bibliography"}:
             return True
         if name == "citation-impact":
             papers = arguments.get("papers")
@@ -351,6 +355,46 @@ def create_server(
                 await ctx.report_progress(done, total, f"Resolved {done}/{total} citations")
 
         return await _service(ctx).batch(identifiers, format, _ids(providers), progress)
+
+    @tool("check-bibliography", "Check a bibliography", READ)
+    async def check_bibliography(
+        ctx: Context,
+        bibliography: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=1_000_000,
+                description="A whole BibTeX, RIS or CSL-JSON bibliography, or formatted "
+                "references one per line; at most 300. Copy it exactly: a corrected copy hides "
+                "errors. Provide exactly one of bibliography or file.",
+            ),
+        ] = None,
+        file: BibliographyFile = None,
+        providers: Providers = None,
+        include_records: Annotated[
+            bool,
+            Field(description="Also return the full source record of every entry; large."),
+        ] = False,
+    ) -> BibliographyResult:
+        """Check every reference of a bibliography against source records, in order. Finds the work by its identifier, or by title when there is none, then compares title, authors, year, venue, volume, issue and pages; flags retracted works, unregistered DOIs, duplicates and unreadable entries, and returns source-backed BibTeX for each entry that differs. fields marks each one match, differs or unknown. A failed source gives unavailable for that entry only. It never checks whether a work supports a claim. Example: {"bibliography": "@article{lecun2015, title={Deep learning}, year={2015}, doi={10.1038/nature14539}}"}"""
+        if bool(bibliography) == bool(file):
+            raise ValueError("Provide exactly one of bibliography or file.")
+        format = "text"
+        if file:
+            format, bibliography = read_file(file, REFERENCE_ACCEPT, MAX_INLINE_BYTES)
+
+        async def progress(done: int, total: int) -> None:
+            if not task_run.get():
+                await ctx.report_progress(done, total, f"Checked {done}/{total} references")
+
+        result = await _service(ctx).bibliography(
+            read_references(format, cast(str, bibliography)), _ids(providers), progress
+        )
+        if not include_records:
+            for item in result.items:
+                item.paper = None
+                item.candidates = [minimal(paper) for paper in item.candidates]
+        return result
 
     @tool("citation-impact", "Get citation impact", READ)
     async def citation_impact(
@@ -584,8 +628,8 @@ def create_server(
             Field(
                 min_length=1,
                 max_length=100000,
-                description="DOI, arXiv ID or other namespaced ID, one BibTeX entry, or a title "
-                "(titles return candidates only). Provide exactly one of citation or file.",
+                description="DOI, arXiv ID or other namespaced ID, one BibTeX entry, one formatted "
+                "reference, or a title. Provide exactly one of citation or file.",
             ),
         ] = None,
         expected_title: Annotated[
@@ -599,15 +643,14 @@ def create_server(
         providers: Providers = None,
         file: ReferenceFile = None,
     ) -> VerificationResult:
-        """Check that a citation's identifier exists and, if expected_title/expected_year are given, that they match the source record. Pass a DOI/arXiv/PMID or one BibTeX entry as citation. status=verified with match=identifier means the ID resolved; match=metadata means every supplied expected_title/expected_year matched; supply both to check both. It NEVER checks whether the paper supports a claim (claim_support is always not_checked). Title-only input returns ambiguous candidates. Provider outages are distinct from missing records. Example: {"citation": "10.1038/nature14539", "expected_title": "Deep learning", "expected_year": 2015}"""
+        """Find the work one reference means and compare every field the reference states: title, authors, year, venue, volume, issue, pages. Pass a DOI/arXiv/PMID/patent number, one BibTeX entry, one formatted reference or a title as citation; expected_title/expected_year add to it. fields marks each one match, differs or unknown, and match=identifier means nothing but the identifier was compared. status=retracted outranks the rest. A title alone returns ambiguous candidates. It NEVER checks whether the paper supports a claim (claim_support is always not_checked). Provider outages (unavailable) are distinct from missing records (not_found). Use check-bibliography for more than one. Example: {"citation": "10.1038/nature14539", "expected_title": "Deep learning", "expected_year": 2015}"""
         if bool(citation) == bool(file):
             raise ValueError("Provide exactly one of citation or file.")
+        format = "text"
         if file:
-            citation, title, year = read_reference(*read_file(file, REFERENCE_ACCEPT))
-            expected_title = expected_title or title
-            expected_year = expected_year or year
+            format, citation = read_file(file, REFERENCE_ACCEPT)
         return await _service(ctx).verify(
-            cast(str, citation), expected_title, expected_year, _ids(providers)
+            cast(str, citation), expected_title, expected_year, _ids(providers), format
         )
 
     @app.resource(
@@ -700,8 +743,13 @@ def create_server(
 
 
 def run() -> None:
+    if sys.argv[1:2] == ["check"]:
+        from .check import main as check
+
+        raise SystemExit(check(sys.argv[2:]))
     parser = argparse.ArgumentParser(
-        description="PanCite: evidence-backed academic research over MCP"
+        description="PanCite: evidence-backed academic research over MCP",
+        epilog="pancite check FILE checks a bibliography file and exits; see pancite check --help.",
     )
     parser.add_argument("--version", action="version", version=f"pancite {__version__}")
     parser.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")

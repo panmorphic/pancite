@@ -58,7 +58,7 @@ async def test_transient_error_retries_once():
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         http = HTTP(Settings(retries=1), client)
-        assert await http.json("test", "https://api.example.org/", interval=0) == {"ok": True}
+        assert await http.json("test", "https://api.example.org/") == {"ok": True}
     assert count == 2
 
 

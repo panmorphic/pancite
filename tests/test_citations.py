@@ -3,7 +3,7 @@ import json
 import bibtexparser
 import pytest
 
-from pancite.citations import enhance, format_citation, read_reference
+from pancite.citations import enhance, format_citation
 from pancite.config import Settings
 from pancite.models import Author, Paper
 from pancite.providers import registry
@@ -91,36 +91,42 @@ def test_invalid_or_duplicate_bibtex_is_rejected(text):
         enhance(text)
 
 
-def test_read_reference_takes_one_record_from_ris_or_csl_json():
-    ris = "TY  - JOUR\nT1  - Deep learning\nY1  - 2015/05/28\nDO  - 10.1038/nature14539\nER  -\n"
-    csl = '{"DOI": "10.1038/nature14539", "title": "Deep learning", "issued": {"date-parts": [["2015"]]}}'
-    expected = ("10.1038/nature14539", "Deep learning", 2015)
-    assert read_reference("ris", ris) == expected
-    assert read_reference("csl-json", f"[{csl}]") == expected
-    assert read_reference("csl-json", '{"title": "Only a title"}') == ("Only a title", None, None)
-    assert read_reference("csl-json", '{"DOI": "10.1038/nature14539", "issued": "2015"}') == (
-        "10.1038/nature14539",
-        None,
-        None,
-    )
-    assert read_reference(
-        "csl-json", '{"DOI": "10.1038/nature14539", "issued": {"date-parts": [2015]}}'
-    ) == ("10.1038/nature14539", None, None)
-    assert read_reference(
-        "csl-json", '{"DOI": "10.1038/nature14539", "issued": {"date-parts": "2015"}}'
-    ) == ("10.1038/nature14539", None, None)
-    assert read_reference("text", "  10.1038/nature14539\n") == ("10.1038/nature14539", None, None)
-    with pytest.raises(ValueError, match="one RIS record per call; the file has 2"):
-        read_reference("ris", ris + ris)
-    with pytest.raises(ValueError, match="one CSL-JSON item per call"):
-        read_reference("csl-json", f"[{csl}, {csl}]")
-    with pytest.raises(ValueError, match="neither a DOI nor a title"):
-        read_reference("csl-json", '{"type": "book"}')
-
-
 def test_a_record_without_authors_never_claims_a_complete_author_list():
-    from pancite.models import Paper
-
     paper = Paper(id="doi:10.58505/cwbo6951", title="Review 2", authors=[], authors_complete=True)
     assert paper.authors_complete is False
     assert Paper(id="x", title="t").authors_complete is False
+
+
+@pytest.mark.parametrize(
+    ("kind", "entry"),
+    [
+        ("monograph", "book"),
+        ("standard", "techreport"),
+        ("posted-content", "misc"),
+        ("conferencepaper", "inproceedings"),
+        ("patent", "patent"),
+    ],
+)
+def test_source_types_export_as_the_matching_bibtex_entry(kind, entry):
+    paper = Paper(id="x", title="T", type=kind)
+    assert format_citation(paper).citation.startswith(f"@{entry}{{")
+
+
+def test_links_stay_usable_and_teams_are_not_split_into_names():
+    paper = Paper(
+        id="doi:10.1007/978-3_9",
+        title="T",
+        identifiers={"doi": "10.1007/978-3_9"},
+        url="https://doi.org/10.1007/978-3_9",
+        authors=[
+            Author(name="The pandas development team"),
+            Author(name="J B", family="B", given="J", suffix="Jr."),
+        ],
+        is_retracted=True,
+    )
+    result = format_citation(paper)
+    assert "doi = {10.1007/978-3_9}" in result.citation
+    assert "url = {https://doi.org/10.1007/978-3_9}" in result.citation
+    assert "author = {{The pandas development team} and B, Jr., J}" in result.citation
+    assert "note = {Retracted}" in result.citation
+    assert result.warnings[0].startswith("RETRACTED")

@@ -332,13 +332,11 @@ def arxiv_datacite_record(arxiv_id):
     }
 
 
-async def test_arxiv_citation_falls_back_to_the_datacite_doi_when_arxiv_fails():
+async def test_arxiv_citation_uses_the_structured_names_arxiv_deposits_with_datacite():
     requested = []
 
     def handler(request):
         requested.append(request.url.host)
-        if request.url.host == "export.arxiv.org":
-            return httpx.Response(503)
         assert request.url.raw_path == b"/dois/10.48550%2Farxiv.1712.05889", request.url.raw_path
         return httpx.Response(200, json={"data": arxiv_datacite_record("1712.05889")})
 
@@ -346,25 +344,27 @@ async def test_arxiv_citation_falls_back_to_the_datacite_doi_when_arxiv_fails():
         settings = Settings(retries=0)
         service = ResearchService(settings, HTTP(settings, client))
         result = await service.citation("arXiv:1712.05889")
-    assert requested == ["export.arxiv.org", "api.datacite.org"]
+    assert requested == ["api.datacite.org"]
+    assert "Moritz, Philipp" in result.citation
     assert result.paper.title == "Ray: A Distributed Framework for Emerging AI Applications"
     assert result.paper.identifiers["arxiv"] == "1712.05889"
     assert result.paper.identifiers["doi"] == "10.48550/arxiv.1712.05889"
-    assert any(w.startswith("arxiv [upstream_error]") for w in result.warnings)
 
 
-async def test_arxiv_resolution_does_not_query_datacite_when_arxiv_answers(arxiv_xml):
+async def test_arxiv_answers_for_a_paper_datacite_does_not_have_yet(arxiv_xml):
     requested = []
 
     def handler(request):
         requested.append(request.url.host)
+        if request.url.host == "api.datacite.org":
+            return httpx.Response(404)
         return httpx.Response(200, content=arxiv_xml)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         settings = Settings(retries=0)
         service = ResearchService(settings, HTTP(settings, client))
         resolved = await service.resolve("arXiv:2403.12345")
-    assert requested == ["export.arxiv.org"]
+    assert requested == ["api.datacite.org", "export.arxiv.org"]
     assert resolved.paper.identifiers["arxiv"] == "2403.12345"
 
 
@@ -380,7 +380,7 @@ async def test_unknown_arxiv_identifier_names_both_providers():
         with pytest.raises(ProviderError) as not_found:
             await service.resolve("arXiv:2999.99999")
     assert not_found.value.issue.code == "not_found"
-    assert "providers: arxiv, datacite" in not_found.value.issue.message
+    assert "providers: datacite, arxiv" in not_found.value.issue.message
 
 
 async def test_datacite_record_with_a_different_doi_is_rejected_for_an_arxiv_identifier():

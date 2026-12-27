@@ -35,6 +35,7 @@ class Author(Model):
     name: str
     given: str | None = None
     family: str | None = None
+    suffix: str | None = None
     orcid: str | None = None
 
 
@@ -60,16 +61,39 @@ class AccessLocation(Model):
     license: str | None = None
 
 
+class Notice(Model):
+    """Something that happened to a work after publication, as one source reports it."""
+
+    type: str = Field(
+        description="retraction, correction, expression_of_concern, withdrawal, published_version …"
+    )
+    identifier: str | None = Field(
+        default=None, description="The notice, or for published_version the published work."
+    )
+    date: str | None = None
+    source: str
+
+
 class Paper(Model):
     id: str
     title: str
     identifiers: dict[str, str] = Field(default_factory=dict)
     authors: list[Author] = Field(default_factory=list)
     authors_complete: bool = True
+    editors: list[Author] = Field(default_factory=list)
+    # The year of the issue or print edition when the source has one, else of first publication.
     year: int | None = None
     publication_date: str | None = None
+    online_date: str | None = None
     venue: str | None = None
+    venue_aliases: list[str] = Field(default_factory=list)
+    series: str | None = None
     publisher: str | None = None
+    place: str | None = None
+    edition: str | None = None
+    version: str | None = None
+    isbn: str | None = None
+    issn: str | None = None
     type: str = "other"
     volume: str | None = None
     issue: str | None = None
@@ -78,6 +102,7 @@ class Paper(Model):
     abstract_missing_reason: str | None = None
     url: str | None = None
     is_retracted: bool | None = None
+    notices: list[Notice] = Field(default_factory=list)
     access: list[AccessLocation] = Field(default_factory=list)
     metrics: list[Metric] = Field(default_factory=list)
     sources: list[Source] = Field(default_factory=list)
@@ -125,16 +150,50 @@ class CitationResult(Model):
     warnings: list[str] = Field(default_factory=list)
 
 
+class Difference(Model):
+    field: str
+    claimed: str
+    source: str | None
+
+
 class VerificationResult(Model):
-    status: Literal["verified", "mismatch", "ambiguous", "not_found", "unavailable"]
+    status: Literal[
+        "verified",
+        "mismatch",
+        "retracted",
+        "ambiguous",
+        "not_found",
+        "unavailable",
+        "unsupported",
+        "unreadable",
+    ]
+    key: str | None = None
     match: Literal["identifier", "metadata"] | None = None
     claim_support: Literal["not_checked"] = "not_checked"
     identifier: str | None = None
+    # unknown: the reference states the field and the source record cannot confirm or refute it.
+    fields: dict[str, Literal["match", "differs", "unknown"]] = Field(default_factory=dict)
+    differences: list[Difference] = Field(default_factory=list)
+    notices: list[Notice] = Field(default_factory=list)
+    correction: str | None = Field(
+        default=None, description="BibTeX built from the source record, under the same key."
+    )
+    duplicate_of: str | None = None
     paper: Paper | None = None
     candidates: list[Paper] = Field(default_factory=list)
-    differences: list[str] = Field(default_factory=list)
     issues: list[ProviderIssue] = Field(default_factory=list)
     explanation: str
+
+
+class BibliographyResult(Model):
+    items: list[VerificationResult]
+    counts: dict[str, int]
+    policy: str = (
+        "verified: the record exists and every field marked match agrees with it. unknown fields "
+        "need a look at the work itself. unsupported: no source here covers this kind of reference, "
+        "such as a web page. unavailable: a source failed, which says nothing about the reference. "
+        "No status says that a work supports the sentence that cites it."
+    )
 
 
 class ProviderInfo(Model):

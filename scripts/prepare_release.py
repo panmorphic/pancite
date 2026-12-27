@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # which asks before each call, until it is listed here.
 PANCODE_READ_TOOLS = (
     "batch-citations",
+    "check-bibliography",
     "citation-impact",
     "enhance-citation",
     "find-open-access",
