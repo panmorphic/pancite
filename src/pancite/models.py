@@ -134,7 +134,7 @@ class SearchResult(Model):
     next_offsets: dict[str, int] = Field(default_factory=dict)
     next_cursors: dict[str, str] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
-    # Serialize without default-valued fields (detail=minimal); not part of the schema.
+    # Serialize without default-valued fields (every detail but full); not part of the schema.
     _slim: bool = PrivateAttr(default=False)
 
 

@@ -611,7 +611,7 @@ async def test_search_records_are_compact_by_default_and_full_on_request(records
             )
     assert not compact.is_error and not full.is_error
     compact_paper = compact.structured_content["papers"][0]
-    assert compact_paper["field_sources"] == {}
+    assert "field_sources" not in compact_paper and "isbn" not in compact_paper
     assert compact_paper["sources"][0]["provider"] == "crossref"
     assert full.structured_content["papers"][0]["field_sources"]["title"] == ["crossref"]
     jsonschema.validate(compact.structured_content, search.output_schema)

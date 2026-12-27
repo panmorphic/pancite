@@ -264,7 +264,7 @@ class ResearchService:
     def list_providers(self) -> ProvidersResult:
         return ProvidersResult(
             providers=[p.info() for p in self.providers.values()],
-            policy="Defaults use public APIs without keys. Commercial and metered APIs run only when selected explicitly or named in PANCITE_DEFAULT_PROVIDERS. 'available' means credentials are configured, not that live access was tested. Defaults favor publisher and biomedical metadata; for computer-science queries select arxiv and semantic_scholar, adding crossref for published versions.",
+            policy="Defaults use public APIs without keys. Commercial and metered APIs run only when selected explicitly or named in PANCITE_DEFAULT_PROVIDERS. 'available' means credentials are configured, not that live access was tested. Defaults favor publisher and biomedical metadata; for computer-science queries select dblp and arxiv, adding semantic_scholar when a key is set.",
         )
 
     def operation_budget(self) -> float | None:
