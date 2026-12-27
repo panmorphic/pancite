@@ -232,6 +232,16 @@ class HTTP:
             return data
         raise AssertionError("unreachable")
 
+    async def listing(self, provider: str, url: str, params: dict[str, Any]) -> list[Any]:
+        """A JSON answer that is a list of records."""
+        try:
+            result = json.loads(await self.get(provider, url, params=params))
+        except ValueError:
+            result = None
+        if not isinstance(result, list):
+            raise ProviderError(provider, "invalid_response", "Provider returned invalid JSON.")
+        return result
+
     async def json(self, provider: str, url: str, **kwargs: Any) -> dict[str, Any]:
         data = await self.get(provider, url, **kwargs)
         try:

@@ -10,6 +10,7 @@ from .commercial import Scopus, SearchAPI, SerpAPI, WebOfScience
 from .dblp import DBLP
 from .graphs import OpenAlex, SemanticScholar
 from .open_metadata import Crossref, DataCite
+from .opencitations import OpenCitations
 from .patents import GooglePatents
 
 # The provider IDs in the registry's order; a test keeps the two in step.
@@ -20,6 +21,7 @@ ProviderId = Literal[
     "arxiv",
     "dblp",
     "semantic_scholar",
+    "opencitations",
     "google_patents",
     "openalex",
     "serpapi",
@@ -35,6 +37,7 @@ PROVIDER_CLASSES: tuple[type[Provider], ...] = (
     Arxiv,
     DBLP,
     SemanticScholar,
+    OpenCitations,
     GooglePatents,
     OpenAlex,
     SerpAPI,

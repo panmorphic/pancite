@@ -126,10 +126,12 @@ class SemanticScholar(Provider):
             params={"fields": self.fields, "limit": limit, "offset": offset},
             headers=self.headers(),
         )
+        if data.get("data") is None:
+            raise ProviderError(self.id, "not_found", "The source may not show this list.")
         key = "citingPaper" if direction == "citations" else "citedPaper"
         papers = [
             self.parse(item[key])
-            for item in data.get("data", [])
+            for item in data.get("data") or []
             if item.get(key, {}).get("paperId")
         ]
         return Page(papers, integer(data.get("next")))

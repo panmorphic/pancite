@@ -279,6 +279,45 @@ async def test_graph_reports_provider_count_not_page_length(records):
         assert result.next_offset == 10
 
 
+async def test_graph_asks_the_open_indexes_first_and_names_the_one_that_failed(records):
+    def handler(request):
+        url = str(request.url)
+        if "opencitations" in url:
+            return httpx.Response(503 if "failing" in url else 200, json=[
+                {"citing": "omid:br/1 doi:10.1234/B"}, {"citing": "omid:br/2 doi:10.1234/unknown"},
+            ])  # fmt: skip
+        if "europepmc" in url:
+            return httpx.Response(404)
+        if "semanticscholar" in url:
+            return httpx.Response(
+                200, json={"data": [{"citingPaper": records["semantic_scholar"]}]}
+            )
+        if "filter" in url:
+            return httpx.Response(
+                200, json={"message": {"items": [{"DOI": "10.1234/b", "title": ["B"]}]}}
+            )
+        listed = [
+            {"key": "r1", "DOI": "10.1234/B"},
+            {"key": "r2", "article-title": "No DOI", "year": "1999a"},
+        ]
+        return httpx.Response(200, json={"message": {"reference": listed}})
+
+    settings = Settings(retries=0)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ResearchService(settings, HTTP(settings, client))
+        cited = await service.graph("10.1234/example", "references")
+        assert (cited.provider, [p.title for p in cited.papers]) == ("crossref", ["B", "No DOI"])
+        assert cited.papers[1].year == 1999 and cited.papers[1].warnings
+        citing = await service.graph("10.1234/example", "citations")
+        assert (citing.provider, [p.title for p in citing.papers]) == (
+            "opencitations",
+            ["B", "[Title unavailable]"],
+        )
+        citing = await service.graph("10.1234/failing", "citations")
+        assert citing.provider == "semantic_scholar"
+        assert any("opencitations" in w for w in citing.warnings)
+
+
 async def test_generated_bibtex_can_be_verified_without_escape_mismatches(records):
     from pancite.citations import format_citation
 

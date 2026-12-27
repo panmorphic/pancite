@@ -381,7 +381,7 @@ class ResearchService:
         self,
         identifier: str,
         direction: Literal["citations", "references"],
-        provider: str = "semantic_scholar",
+        provider: str | None = None,
         limit: int = 10,
         offset: int = 0,
     ) -> GraphResult:
@@ -389,33 +389,58 @@ class ResearchService:
             raise ValueError("direction must be citations or references.")
         if not 1 <= limit <= 50 or offset < 0 or offset > 10000 or offset % limit:
             raise ValueError("limit must be 1–50; offset must be 0–10,000 and a multiple of limit.")
-        selected = self.select([provider])[0]
-        if limit > selected.max_limit:
-            raise ValueError(f"{provider} supports limit up to {selected.max_limit}.")
-        if direction not in selected.capabilities:
-            raise ValueError(f"{provider} does not support {direction}.")
         parsed = parse_identifier(identifier)
-        if not parsed or parsed.kind not in selected.kinds:
-            raise ValueError(
-                f"Use an identifier supported by {provider}: {', '.join(selected.kinds)}."
+        if provider is None:
+            first = "crossref" if direction == "references" else "opencitations"
+            selected = [
+                p
+                for p in self.select([first, "europe_pmc", "semantic_scholar", "openalex"])
+                if p.available and parsed and parsed.kind in p.kinds
+            ]
+            kinds: tuple[str, ...] = (
+                "doi",
+                "arxiv",
+                "pmid",
+                "pmcid",
+                "openalex",
+                "semantic_scholar",
             )
-        outcome = await self.attempt(
-            selected, lambda: selected.graph(parsed, direction, limit, offset)
-        )
-        if isinstance(outcome, ProviderIssue):
-            raise ProviderError(
-                outcome.provider, outcome.code, outcome.message, outcome.retry_after
+        else:
+            selected = self.select([provider])
+            if limit > selected[0].max_limit:
+                raise ValueError(f"{provider} supports limit up to {selected[0].max_limit}.")
+            if direction not in selected[0].capabilities:
+                raise ValueError(f"{provider} does not support {direction}.")
+            kinds = selected[0].kinds
+        if parsed is None or parsed.kind not in kinds or not selected:
+            raise ValueError(f"Use an identifier of one of these kinds: {', '.join(kinds)}.")
+        issues: list[ProviderIssue] = []
+        for source in selected:
+            outcome = await self.attempt(
+                source, partial(source.graph, parsed, direction, limit, offset)
             )
-        return GraphResult(
-            identifier=parsed.canonical,
-            direction=direction,
-            provider=provider,
-            papers=outcome.papers,
-            returned=len(outcome.papers),
-            next_offset=outcome.next_offset,
-            warnings=[
-                "This page is a sample of the provider's graph, not the paper's total citation count."
-            ],
+            if isinstance(outcome, ProviderIssue):
+                issues.append(outcome)
+                continue
+            return GraphResult(
+                identifier=parsed.canonical,
+                direction=direction,
+                provider=source.id,
+                papers=outcome.papers,
+                returned=len(outcome.papers),
+                next_offset=outcome.next_offset,
+                warnings=[
+                    "One page of one source's graph, not the total citation count. Name this "
+                    "provider when you ask for the next page.",
+                    *(f"{i.provider} [{i.code}]: {i.message}" for i in issues),
+                ],
+            )
+        worst = next((i for i in issues if i.code != "not_found"), issues[0])
+        raise ProviderError(
+            worst.provider,
+            worst.code,
+            "; ".join(f"{i.provider}: {i.message}" for i in issues),
+            worst.retry_after,
         )
 
     async def open_access(

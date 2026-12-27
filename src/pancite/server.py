@@ -72,13 +72,21 @@ Query = Annotated[str, Field(min_length=1, max_length=2000)]
 Limit = Annotated[int, Field(ge=1, le=50)]
 Offset = Annotated[int, Field(ge=0, le=10000)]
 Year = Annotated[int, Field(ge=1000, le=2200)]
-GraphProvider = Literal["semantic_scholar", "europe_pmc", "openalex", "serpapi", "searchapi"]
+GraphProvider = Literal[
+    "crossref",
+    "opencitations",
+    "europe_pmc",
+    "semantic_scholar",
+    "openalex",
+    "serpapi",
+    "searchapi",
+]
 ImpactProvider = Literal["semantic_scholar", "openalex"]
 Providers = Annotated[
     list[ProviderId] | None,
     Field(
         min_length=1,
-        max_length=12,
+        max_length=13,
         description="Sources to query, by list-providers ID. Omit to use the configured defaults "
         "(crossref, datacite and europe_pmc unless PANCITE_DEFAULT_PROVIDERS says otherwise). "
         "Commercial and metered sources run only when named here or in the defaults.",
@@ -525,12 +533,13 @@ def create_server(
         ],
         ctx: Context,
         provider: Annotated[
-            GraphProvider,
+            GraphProvider | None,
             Field(
-                description="Citation graph to page through. SerpAPI and SearchApi support "
-                "citations only and are paid; see list-providers for identifier kinds."
+                description="Source to ask. Omit to try the free ones in turn: Crossref for "
+                "references, OpenCitations for citations, then Europe PMC and Semantic Scholar. "
+                "SerpAPI and SearchApi list citations only and are paid."
             ),
-        ] = "semantic_scholar",
+        ] = None,
         limit: Annotated[
             Limit, Field(description="Records per page; some providers allow fewer than 50.")
         ] = 10,
@@ -538,7 +547,7 @@ def create_server(
             Offset, Field(description="Records to skip; a multiple of limit, at most 10000.")
         ] = 0,
     ) -> GraphResult:
-        """Page through citing papers or references in one provider's graph. Supports Semantic Scholar, Europe PMC, OpenAlex, SerpAPI, and SearchApi citations. Offset must be a multiple of limit. Example: {"identifier": "10.1038/nature14539", "direction": "citations", "limit": 10}"""
+        """Page through the works that cite a work, or that it cites, from the first source that has the list; provider in the result names it. Offset must be a multiple of limit. Example: {"identifier": "10.1038/nature14539", "direction": "citations", "limit": 10}"""
         return await _service(ctx).graph(identifier, direction, provider, limit, offset)
 
     @tool("resolve-paper", "Resolve a paper", READ)

@@ -3,6 +3,7 @@
 from typing import Any
 from urllib.parse import quote
 
+from ..http import ProviderError
 from ..identifiers import ARXIV_DOI, Identifier, normalize_doi
 from ..models import Author, Metric, Notice, Paper
 from ..references import fold
@@ -25,6 +26,7 @@ class Crossref(Provider):
     )
     documentation = "https://www.crossref.org/documentation/retrieve-metadata/rest-api/"
     kinds = ("doi",)
+    capabilities = ("search", "resolve", "references")
     root = "https://api.crossref.org/works"
 
     def params(self, **kwargs: Any) -> dict[str, Any]:
@@ -154,6 +156,57 @@ class Crossref(Provider):
             self.id, f"{self.root}/{quote(identifier.value, safe='')}", params=self.params()
         )
         return self.parse(data["message"])
+
+    async def described(self, dois: list[str]) -> list[Paper]:
+        """The records of several DOIs in this order, from one request; bare ones for the rest."""
+        if not dois:
+            return []
+        data = await self.http.json(
+            self.id,
+            self.root,
+            params=self.params(filter=",".join(f"doi:{d}" for d in dois), rows=len(dois)),
+        )
+        found = {p.identifiers.get("doi"): p for p in map(self.parse, data["message"]["items"])}
+        return [
+            found.get(doi)
+            or self.paper(doi, f"https://doi.org/{doi}", identifiers={"doi": doi}, title=None)
+            for doi in dois
+        ]
+
+    async def graph(self, identifier: Identifier, direction: str, limit: int, offset: int) -> Page:
+        """The reference list the publisher deposited, in its order."""
+        if direction != "references":
+            return await super().graph(identifier, direction, limit, offset)
+        data = await self.http.json(
+            self.id, f"{self.root}/{quote(identifier.value, safe='')}", params=self.params()
+        )
+        listed = data["message"].get("reference") or []
+        if not listed:
+            raise ProviderError(self.id, "not_found", "The publisher deposited no reference list.")
+        page = listed[offset : offset + limit]
+        dois = [normalize_doi(entry.get("DOI")) for entry in page]
+        described = iter(await self.described([doi for doi in dois if doi]))
+        papers = []
+        for entry, doi in zip(page, dois, strict=True):
+            if doi:
+                papers.append(next(described))
+                continue
+            title = entry.get("article-title") or entry.get("volume-title")
+            papers.append(
+                self.paper(
+                    f"{identifier.value}#{entry.get('key', '')}",
+                    f"{self.root}/{quote(identifier.value, safe='')}",
+                    title=title or entry.get("unstructured"),
+                    authors=[Author(name=entry["author"])] if entry.get("author") else [],
+                    authors_complete=False,
+                    year=integer(str(entry.get("year", ""))[:4]),
+                    venue=clean(entry.get("journal-title")),
+                    volume=entry.get("volume"),
+                    pages=entry.get("first-page"),
+                    warnings=["As the citing publisher wrote it, without an identifier."],
+                )
+            )
+        return Page(papers, offset + limit if offset + limit < len(listed) else None)
 
 
 class DataCite(Provider):

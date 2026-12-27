@@ -105,9 +105,11 @@ async def test_tools_resources_and_prompts_describe_themselves(mode):
                         assert "exactly one of" in properties[name]["description"]
                     assert "oneOf" not in tool.input_schema
         graph = next(t for t in (await client.list_tools()).tools if t.name == "related-papers")
-        assert graph.input_schema["properties"]["provider"]["enum"] == [
-            "semantic_scholar",
+        assert graph.input_schema["properties"]["provider"]["anyOf"][0]["enum"] == [
+            "crossref",
+            "opencitations",
             "europe_pmc",
+            "semantic_scholar",
             "openalex",
             "serpapi",
             "searchapi",
