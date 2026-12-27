@@ -7,6 +7,7 @@ from ..http import HTTP
 from .academic import Arxiv, EuropePMC
 from .base import Provider
 from .commercial import Scopus, SearchAPI, SerpAPI, WebOfScience
+from .dblp import DBLP
 from .graphs import OpenAlex, SemanticScholar
 from .open_metadata import Crossref, DataCite
 from .patents import GooglePatents
@@ -17,6 +18,7 @@ ProviderId = Literal[
     "datacite",
     "europe_pmc",
     "arxiv",
+    "dblp",
     "semantic_scholar",
     "google_patents",
     "openalex",
@@ -31,6 +33,7 @@ PROVIDER_CLASSES: tuple[type[Provider], ...] = (
     DataCite,
     EuropePMC,
     Arxiv,
+    DBLP,
     SemanticScholar,
     GooglePatents,
     OpenAlex,

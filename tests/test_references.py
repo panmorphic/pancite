@@ -201,6 +201,8 @@ async def test_a_bibliography_reports_every_entry_in_its_own_terms():
             return httpx.Response(503)
         if "query.bibliographic" in url:
             return httpx.Response(200, json={"message": {"items": [], "total-results": 0}})
+        if "sparql.dblp.org" in url:
+            return httpx.Response(200, json={"results": {"bindings": []}})
         if "export.arxiv.org" in url:
             return httpx.Response(200, content=b'<feed xmlns="http://www.w3.org/2005/Atom"/>')
         return httpx.Response(404)
@@ -269,3 +271,32 @@ async def test_a_patent_is_read_from_its_own_page():
     assert exported.startswith("@patent{") and "holder = {Red Hat Inc}" in exported
     other = await service.verify("patent:US9999999B1")
     assert other.status == "unavailable"  # The page answered for another number.
+
+
+async def test_dblp_is_asked_once_for_all_titles_and_finds_papers_without_a_doi():
+    queries = []
+
+    def handler(request):
+        if request.url.host != "sparql.dblp.org":
+            return httpx.Response(404)
+        queries.append(request.content)
+        row = {
+            "pub": "https://dblp.org/rec/conf/nips/SculleyHGDPECYC15",
+            "title": "Hidden Technical Debt in Machine Learning Systems.",
+            "type": "http://purl.org/net/nknouf/ns/bibtex#Inproceedings",
+            "year": "2015",
+            "venue": "NIPS",
+            "pages": "2503-2511",
+        }
+        people = [{"n": "2", "author": "Gary Holt 0001"}, {"n": "1", "author": "D. Sculley"}]
+        rows = [{k: {"value": v} for k, v in (row | person).items()} for person in people]
+        return httpx.Response(200, json={"results": {"bindings": rows}})
+
+    entry = "@inproceedings{%s, title={%s}, author={Sculley, D. and Holt, Gary}, booktitle={Advances in Neural Information Processing Systems}, year={2015}}"
+    text = entry % ("debt", "Hidden technical debt in machine learning systems")
+    text += "\n" + entry % ("other", "Another paper that nobody wrote")
+    result = await service_for(handler).bibliography(read_references("bibtex", text))
+    assert [item.status for item in result.items] == ["verified", "unavailable"]
+    assert result.items[0].identifier == "dblp:conf/nips/SculleyHGDPECYC15"
+    assert set(result.items[0].fields.values()) == {"match"}
+    assert len(queries) == 1

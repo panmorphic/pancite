@@ -118,7 +118,7 @@ def _people(value: str) -> tuple[list[Author], bool]:
         if not name:
             continue
         if re.fullmatch(r"\{.*\}", name):
-            people.append(Author(name=bibtex_text(name)))
+            people.append(Author(name=bibtex_text(name), organization=True))
             continue
         try:
             parts = splitname(name, strict_mode=False)
@@ -411,8 +411,14 @@ def _same_person(a: Author, b: Author) -> bool:
             return True
     if a.given and b.given and left == _name(b.given) and _name(a.given)[:1] == right[:1]:
         return True  # The source has family and given name swapped.
-    if min(len(left), len(right)) < 2 or not (left.endswith(right) or right.endswith(left)):
-        return False
+    halves = [{_name(w) for w in _words(x.family or x.name)} for x in (a, b)]
+    if min(len(left), len(right)) < 2 or not (
+        left.endswith(right)
+        or right.endswith(left)
+        or halves[0] <= halves[1]
+        or halves[1] <= halves[0]
+    ):
+        return False  # Double surnames may be given by one half.
     first, second = _name(a.given or ""), _name(b.given or "")
     return not first or not second or first[0] == second[0]
 
@@ -425,10 +431,9 @@ def _authors(ref: Reference, paper: Paper) -> tuple[State, Difference | None]:
     source = paper.authors or paper.editors
     if not source:
         return "unknown", None
-    if any(a.family for a in source):
-        # A consortium beside named authors is listed by some sources and not by others.
-        source = [a for a in source if a.family] or source
-    claimed = [a for a in ref.authors if a.family] or ref.authors
+    # A consortium beside named authors is listed by some sources and not by others.
+    source = [a for a in source if not a.organization] or source
+    claimed = [a for a in ref.authors if not a.organization] or ref.authors
     left, extra = list(source), []
     for person in claimed:
         found = next((s for s in left if _same_person(person, s)), None)

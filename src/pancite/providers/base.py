@@ -106,6 +106,7 @@ class Provider:
                     "scopus",
                     "wos",
                     "patent",
+                    "dblp",
                     "europe_pmc",
                 )
                 if kind in identifiers

@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from difflib import SequenceMatcher
 from functools import partial
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import quote
 
 from .citations import CitationFormat, bibtex, format_citation
@@ -39,6 +39,7 @@ from .models import (
 from .providers import registry
 from .providers.academic import EuropePMC
 from .providers.base import Page, Provider
+from .providers.dblp import DBLP
 from .references import (
     PREPRINTS,
     Reference,
@@ -249,6 +250,7 @@ class ResearchService:
         self.settings = settings or Settings.from_env()
         self.http = http or HTTP(self.settings)
         self.providers = registry(self.http, self.settings)
+        self.dblp = cast(DBLP, self.providers["dblp"])
         unknown = set(self.settings.default_providers) - self.providers.keys()
         if unknown or not self.settings.default_providers:
             raise ValueError(
@@ -453,6 +455,7 @@ class ResearchService:
                 "scopus": "scopus",
                 "wos": "wos",
                 "patent": "google_patents",
+                "dblp": "dblp",
             }
             selected = [self.providers[defaults[identifier.kind]]]
         issues = []
@@ -642,6 +645,17 @@ class ResearchService:
                 known, key=lambda vp: (len(vp[0].differences), vp[1].type in PREPRINTS)
             )
             verdict.issues = issues
+            differing = {d.field for d in verdict.differences}
+            if not wrong and {"year", "venue"} <= differing:
+                return result(
+                    "ambiguous",
+                    f"{paper.id} has this title and these authors, but another year and venue: it may "
+                    "be another version of the work, such as a reprint. Compare the candidates.",
+                    fields=verdict.fields,
+                    differences=verdict.differences,
+                    candidates=[p for _, p in known][:5],
+                    issues=issues,
+                )
             if wrong:
                 for difference in wrong:
                     difference.source = paper.id
@@ -680,18 +694,21 @@ class ResearchService:
                 "A web page or document outside the scholarly sources. Open the link to check it.",
                 issues=issues,
             )
-        if len(asked) < 2 and providers is None or not asked:
+        silent = ", ".join(sorted({i.provider for i in failed}))
+        if not asked or providers is None and not {"crossref", "dblp"} <= set(asked):
             return result(
                 "unavailable",
-                "Too few sources answered to say whether this work exists. Try again later.",
+                f"Not found, but {silent} did not answer, so nothing follows from it. Try again later.",
                 candidates=nearest,
                 issues=issues,
             )
         return result(
             "not_found",
             ("The identifier leads to no record, and n" if wrong else "N")
-            + f"o work with this title was found in {', '.join(asked)}. Books, theses, standards and "
-            "reports without a DOI are often missing there; anything else is probably wrong.",
+            + f"o work with this title was found in {', '.join(asked)}"
+            + (f" ({silent} did not answer)" if silent else "")
+            + ". Books, theses, reports and older papers without a DOI can be missing there; check "
+            "this one by hand.",
             candidates=nearest,
             differences=wrong,
             issues=issues,
@@ -731,6 +748,14 @@ class ResearchService:
             explanation=explanation,
         )
 
+    @staticmethod
+    async def _titled(provider: Provider, title: str, whole: str) -> list[Paper]:
+        """Records with this title. Crossref is built to read the whole reference instead."""
+        if isinstance(provider, DBLP):
+            return await provider.by_title([title])
+        query = whole[:1000] if provider.id == "crossref" else provider.title_query(title[:500])
+        return (await provider.search(query, 5, 0)).papers
+
     async def _find(
         self, ref: Reference, providers: list[str] | None
     ) -> tuple[list[Paper], list[str], list[ProviderIssue]]:
@@ -745,29 +770,26 @@ class ResearchService:
         if providers is not None:
             waves = [self.select(providers)]
         else:
-            others = ["arxiv", "europe_pmc", "datacite"]
+            others = ["dblp", "arxiv", "europe_pmc", "datacite"]
             if self.settings.semantic_scholar_api_key:
                 others.append("semantic_scholar")
             waves = [[self.providers["crossref"]], [self.providers[name] for name in others]]
+            if self.dblp.knows(title):
+                waves.insert(0, [self.dblp])  # Already fetched for the whole bibliography.
         papers: list[Paper] = []
         asked: list[str] = []
         issues: list[ProviderIssue] = []
         for wave in waves:
-            queries = [
-                whole[:1000] if p.id == "crossref" else p.title_query(title[:500]) for p in wave
-            ]
+            wave = [p for p in wave if p.id not in asked]
             outcomes = await asyncio.gather(
-                *(
-                    self.attempt(p, partial(p.search, query, 5, 0))
-                    for p, query in zip(wave, queries, strict=True)
-                )
+                *(self.attempt(p, partial(self._titled, p, title, whole)) for p in wave)
             )
             for provider, outcome in zip(wave, outcomes, strict=True):
                 if isinstance(outcome, ProviderIssue):
                     issues.append(outcome)
                 else:
                     asked.append(provider.id)
-                    papers += outcome.papers
+                    papers += outcome
             judged = ((p, compare(ref, p)[0]) for p in papers)
             if any(
                 means(ref, p, fields)
@@ -775,6 +797,15 @@ class ResearchService:
                 for p, fields in judged
             ):
                 break
+        for index, paper in enumerate(papers):
+            # DBLP names the work; the DOI's own record knows retractions and full details.
+            doi = paper.identifiers.get("doi")
+            if doi and "dblp" in paper.identifiers and means(ref, paper, compare(ref, paper)[0]):
+                try:
+                    papers[index] = (await self.resolve(doi)).paper
+                except ProviderError as exc:
+                    issues.append(exc.issue)
+        papers = list({paper.id: paper for paper in papers}.values())
         wanted = fold(title)
         papers.sort(
             key=lambda p: SequenceMatcher(None, wanted, fold(p.title)).ratio(), reverse=True
@@ -818,6 +849,13 @@ class ResearchService:
             return result
 
         try:
+            titles = [
+                ref.title or guess_title(ref.text or "")
+                for ref in references
+                if not (ref.identifier or ref.problem or ref.web)
+            ]
+            if titles and providers is None:
+                await self.attempt(self.dblp, partial(self.dblp.by_title, titles))
             items = await asyncio.gather(*map(item, references))
         finally:
             task_run.reset(queued)

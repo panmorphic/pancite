@@ -119,7 +119,8 @@ def test_links_stay_usable_and_teams_are_not_split_into_names():
         identifiers={"doi": "10.1007/978-3_9"},
         url="https://doi.org/10.1007/978-3_9",
         authors=[
-            Author(name="The pandas development team"),
+            Author(name="The pandas development team", organization=True),
+            Author(name="Tom B. Brown"),
             Author(name="J B", family="B", given="J", suffix="Jr."),
         ],
         is_retracted=True,
@@ -127,6 +128,8 @@ def test_links_stay_usable_and_teams_are_not_split_into_names():
     result = format_citation(paper)
     assert "doi = {10.1007/978-3_9}" in result.citation
     assert "url = {https://doi.org/10.1007/978-3_9}" in result.citation
-    assert "author = {{The pandas development team} and B, Jr., J}" in result.citation
+    assert (
+        "author = {{The pandas development team} and Tom B. Brown and B, Jr., J}" in result.citation
+    )
     assert "note = {Retracted}" in result.citation
     assert result.warnings[0].startswith("RETRACTED")

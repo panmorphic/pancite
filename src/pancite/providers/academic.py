@@ -32,6 +32,7 @@ class EuropePMC(Provider):
                 or a.get("collectiveName", "[Unnamed author]"),
                 given=a.get("firstName"),
                 family=a.get("lastName"),
+                organization="collectiveName" in a,
             )
             for a in (data.get("authorList") or {}).get("author", [])
         ]

@@ -76,7 +76,7 @@ Providers = Annotated[
     list[ProviderId] | None,
     Field(
         min_length=1,
-        max_length=11,
+        max_length=12,
         description="Sources to query, by list-providers ID. Omit to use the configured defaults "
         "(crossref, datacite and europe_pmc unless PANCITE_DEFAULT_PROVIDERS says otherwise). "
         "Commercial and metered sources run only when named here or in the defaults.",
@@ -86,7 +86,7 @@ Identifier = Annotated[
     Query,
     Field(
         description="DOI (10.…, doi:… or a doi.org URL), arXiv ID, pmid:…, PMC…, OpenAlex W…, "
-        "s2:…, scholar:…, scopus:…, wos:…, patent:US10452538B2 or europe_pmc:SRC:ID."
+        "s2:…, scholar:…, scopus:…, wos:…, patent:US10452538B2, dblp:conf/… or europe_pmc:SRC:ID."
     ),
 ]
 Format = Annotated[

@@ -40,7 +40,16 @@ def test_ambiguous_or_arbitrary_urls_are_not_resolved(text):
     assert parse_identifier(text) is None
 
 
+def test_publisher_addresses_name_their_doi():
+    link = "https://dl.acm.org/doi/pdf/10.1145/3208040.3208059?download=true"
+    assert parse_identifier(link).canonical == "doi:10.1145/3208040.3208059"
+    link = "https://onlinelibrary.wiley.com/doi/10.1002/prot.22558/full"
+    assert parse_identifier(link).canonical == "doi:10.1002/prot.22558"
+
+
 def test_doi_punctuation():
+    wiley = "10.1002/1529-0131(200112)45:6<512::aid-art376>3.0.co;2-r"
+    assert normalize_doi("https://doi.org/" + wiley) == normalize_doi("doi:" + wiley) == wiley
     assert normalize_doi("(10.1234/ABC(def)).") == "10.1234/abc(def)"
     assert normalize_doi("https://doi.org/10.1234%2FABC") == "10.1234/abc"
 

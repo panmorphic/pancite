@@ -5,6 +5,21 @@ from dataclasses import dataclass
 from urllib.parse import unquote, urlparse
 
 DOI = re.compile(r"10\.\d{4,9}/[^\s<>\"]+", re.I)
+# Publishers whose article addresses contain the DOI.
+PUBLISHERS = (
+    "dl.acm.org",
+    "link.springer.com",
+    "onlinelibrary.wiley.com",
+    "journals.aps.org",
+    "www.science.org",
+    "www.pnas.org",
+    "www.tandfonline.com",
+    "journals.sagepub.com",
+    "iopscience.iop.org",
+    "pubs.acs.org",
+    "www.biorxiv.org",
+    "www.medrxiv.org",
+)
 ARXIV_DOI = re.compile(r"10\.48550/arxiv\.(.+)", re.I)
 # Publication numbers of the offices a reference is likely to name: US10452538B2, EP1000000B1.
 PATENT = re.compile(
@@ -31,8 +46,11 @@ def normalize_doi(value: str | None) -> str | None:
         "doi.org",
         "dx.doi.org",
     }:
-        value = urlparse(value).path.lstrip("/")
-    match = DOI.search(unquote(value))
+        url = urlparse(value)
+        value = (url.path + (f";{url.params}" if url.params else "")).lstrip("/")
+    value = re.sub(r"^doi:\s*", "", unquote(value), flags=re.I)
+    # Wiley's older DOIs contain "<" and ">", which end a DOI only inside running text.
+    match = re.fullmatch(r"10\.\d{4,9}/\S+>\S+", value) or DOI.search(value)
     if not match:
         return None
     doi = match.group().rstrip(".,;")
@@ -69,6 +87,9 @@ def parse_identifier(text: str) -> Identifier | None:
             candidate = url.path.strip("/").removeprefix("articles/")
         elif host in {"openalex.org", "api.openalex.org"}:
             candidate = url.path.strip("/")
+        elif host.endswith(PUBLISHERS) and (found := DOI.search(url.path)):
+            doi = re.sub(r"(?:/(?:full|abstract|pdf|epdf|html|meta))?(?:\.pdf)?$", "", found[0])
+            return Identifier("doi", doi.lower())
         elif host == "patents.google.com":
             return parse_patent(url.path.removeprefix("/patent/").split("/")[0])
     if patent := parse_patent(text):
@@ -82,6 +103,7 @@ def parse_identifier(text: str) -> Identifier | None:
         "semantic_scholar": r"(?:s2:|semantic_scholar:)([a-f0-9]{40}|CorpusId:\d+)",
         "scholar": r"scholar:(\d+)",
         "scopus": r"scopus:(?:SCOPUS_ID:)?(\d+)",
+        "dblp": r"(?:dblp:|https://dblp\.org/rec/)((?:conf|journals|books|phd|series|reference|tr)/[\w./-]+)",
         "wos": r"(?:wos:)([a-z0-9]+)",
         "europe_pmc": r"europe_pmc:([A-Z]+:[A-Za-z0-9.-]+)",
     }

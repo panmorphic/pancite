@@ -48,6 +48,8 @@ def warnings(paper: Paper) -> list[str]:
         result.append("The source did not supply authors; none were invented.")
     elif not paper.authors_complete:
         result.append("The source author list may be incomplete; verify it before publication.")
+    if any(not a.family and not a.organization for a in paper.authors):
+        result.append("The source gives undivided author names; check how family names are read.")
     if paper.year is None:
         result.append("The source did not supply a publication year.")
     result += [
@@ -65,11 +67,17 @@ def warnings(paper: Paper) -> list[str]:
 
 
 def names(people: list[Author]) -> str:
-    """BibTeX name list. A name without a known family part is braced, never split by guess."""
+    """BibTeX name list. Organizations are braced; a person whose name the source does not divide
+    is written as is, which leaves the division to BibTeX and claims nothing."""
     listed = []
     for person in people:
         family = tex(person.family or person.name)
-        if not person.family or not person.given or re.search(r",|\sand\s", family):
+        if (
+            person.organization
+            or person.family
+            and not person.given
+            or re.search(r",|\sand\s", family)
+        ):
             family = "{" + family + "}"
         parts = [family, tex(person.suffix or ""), tex(person.given or "")]
         listed.append(", ".join(filter(None, parts)))

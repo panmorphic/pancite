@@ -18,17 +18,22 @@ from . import __version__
 from .config import Settings
 from .models import ProviderIssue, now
 
-# Published limits: seconds between request starts, and requests in flight. Crossref answers 429
-# to a second simultaneous anonymous request, counts searches apart from single records, and
-# raises every limit for callers that give a contact email.
+# Published limits: seconds between request starts, and requests in flight at the source. Crossref
+# answers 429 to a second simultaneous anonymous request, paces searches apart from single
+# records, and raises every limit for callers that give a contact email.
 LIMITS = {
     "crossref": (0.2, 1),
     "crossref search": (1.0, 1),
     "crossref polite": (0.1, 3),
     "crossref search polite": (0.34, 3),
     "arxiv": (3.0, 1),
+    "dblp": (10.0, 1),
     "semantic_scholar": (1.0, 1),
 }
+
+
+# Seconds a source is left alone after two failures in a row.
+REST = 30.0
 
 
 @functools.cache
@@ -75,9 +80,17 @@ class HTTP:
         self._semaphore = asyncio.Semaphore(settings.concurrency)
         self._locks: dict[str, asyncio.Lock] = {}
         self._flights: dict[str, asyncio.Semaphore] = {}
+        self._failed: dict[str, tuple[int, float]] = {}
         self._next: dict[str, float] = {}
         self._cache: OrderedDict[str, tuple[float, bytes, str]] = OrderedDict()
         self.retrieved_at: dict[str, str] = {}
+
+    def _fail(self, lane: str, error: ProviderError) -> ProviderError:
+        """Count a failure. After two in a row the source rests, so that an outage costs a
+        bibliography two timeouts and not one per entry."""
+        count = self._failed.get(lane, (0, 0.0))[0] + 1
+        self._failed[lane] = (count, time.monotonic() + REST if count > 1 else 0.0)
+        return error
 
     async def close(self) -> None:
         if self._owned:
@@ -112,15 +125,16 @@ class HTTP:
         url: str,
         params: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
+        form: dict[str, str] | None = None,
     ) -> bytes:
         lane = provider
         if provider == "crossref":
             lane += " search" if params and "rows" in params else ""
             lane += " polite" if self.settings.contact_email else ""
         interval, flights = LIMITS.get(lane, (0.1, self.settings.concurrency))
-        flight = self._flights.setdefault(lane, asyncio.Semaphore(flights))
+        flight = self._flights.setdefault(provider, asyncio.Semaphore(flights))
         key = hashlib.sha256(
-            json.dumps([url, params, headers], sort_keys=True).encode()
+            json.dumps([url, params, headers, form], sort_keys=True).encode()
         ).hexdigest()
         cached = self._cache.get(key)
         if cached and cached[0] > time.monotonic():
@@ -129,30 +143,45 @@ class HTTP:
             return cached[1]
         if cached:
             del self._cache[key]
-        for attempt in range(self.settings.retries + 1):
+        if self._failed.get(lane, (0, 0.0))[1] > time.monotonic():
+            raise ProviderError(
+                provider, "resting", "Not asked: the last requests to this source failed.", REST
+            )
+        # A 429 means wait your turn, so it gets more patience than a failure.
+        patience = max(3, self.settings.retries) if self.settings.retries else 0
+        for attempt in range(patience + 1):
             try:
                 async with (
                     flight,
                     self._paced(lane, interval),
                     self._semaphore,
                     self.client.stream(
-                        "GET", url, params=params, headers=headers, timeout=self.settings.timeout
+                        "POST" if form else "GET",
+                        url,
+                        params=params,
+                        headers=headers,
+                        data=form,
+                        timeout=self.settings.timeout,
                     ) as response,
                 ):
                     status = response.status_code
                     if status == 429 or 500 <= status < 600:
                         delay = self._retry_delay(response.headers.get("Retry-After"), attempt)
                         # Long provider cooldowns should not occupy an MCP request.
-                        if attempt < self.settings.retries and delay <= 5:
+                        tries = patience if status == 429 else self.settings.retries
+                        if attempt < tries and delay <= 5:
                             self._next[lane] = max(
                                 self._next.get(lane, 0), time.monotonic() + delay
                             )
                             continue
-                        raise ProviderError(
-                            provider,
-                            "rate_limited" if status == 429 else "upstream_error",
-                            f"Provider returned HTTP {status}; try again later.",
-                            delay,
+                        raise self._fail(
+                            lane,
+                            ProviderError(
+                                provider,
+                                "rate_limited" if status == 429 else "upstream_error",
+                                f"Provider returned HTTP {status}; try again later.",
+                                delay,
+                            ),
                         )
                     if status == 404:
                         raise ProviderError(provider, "not_found", "Record was not found.")
@@ -185,11 +214,15 @@ class HTTP:
                 # A source that was too slow once is too slow twice; retry only broken connections.
                 if attempt < self.settings.retries and not isinstance(exc, httpx.ReadTimeout):
                     continue
-                raise ProviderError(
-                    provider,
-                    "network_error",
-                    "Request timed out or the provider could not be reached.",
+                raise self._fail(
+                    lane,
+                    ProviderError(
+                        provider,
+                        "network_error",
+                        "Request timed out or the provider could not be reached.",
+                    ),
                 ) from None
+            self._failed.pop(lane, None)
             observed = now()
             self.retrieved_at[provider] = observed
             if self.settings.cache_size and self.settings.cache_ttl:
@@ -209,7 +242,7 @@ class HTTP:
         except (ValueError, UnicodeDecodeError):
             key = hashlib.sha256(
                 json.dumps(
-                    [url, kwargs.get("params"), kwargs.get("headers")], sort_keys=True
+                    [url, *(kwargs.get(k) for k in ("params", "headers", "form"))], sort_keys=True
                 ).encode()
             ).hexdigest()
             self._cache.pop(key, None)

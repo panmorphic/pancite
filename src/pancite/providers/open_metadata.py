@@ -41,6 +41,7 @@ class Crossref(Provider):
                 given=clean(a.get("given")),
                 family=clean(a.get("family")),
                 suffix=clean(a.get("suffix")),
+                organization="name" in a,
                 orcid=a.get("ORCID"),
             )
             for a in listed or []
@@ -184,6 +185,7 @@ class DataCite(Provider):
                     given=given,
                     # Repositories deposit teams as a person with a family name only.
                     family=family if given else None,
+                    organization=not given,
                     orcid=orcid,
                 )
             )

@@ -37,6 +37,7 @@ class Author(Model):
     family: str | None = None
     suffix: str | None = None
     orcid: str | None = None
+    organization: bool = False
 
 
 class Source(Model):
